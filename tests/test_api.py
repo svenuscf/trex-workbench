@@ -327,4 +327,3 @@ def test_live_continuous_uses_sdk_unlimited_duration_and_shutdown_stops(monkeypa
     assert calls == [('start', {'ports': [0], 'mult': '1', 'duration': -1, 'force': False})]
     bench.close()
     assert calls[1:] == [('stop', {'ports': [0]}), ('disconnect', {'stop_traffic': False, 'release_ports': True})]
-
