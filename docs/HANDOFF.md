@@ -1,0 +1,51 @@
+# Handoff for the next agent or contributor
+
+## Start here
+
+Read `README.md`, `docs/PROJECT_INTENT.md`, then `docs/ARCHITECTURE.md`. Run the unit tests, production build and synthetic smoke test using the README commands. No lab access is required to continue UI or backend work.
+
+This repository is the portable public source. Private deployment scripts, live screenshots, captures and network records are intentionally absent. Do not infer access to a home/lab installation from the existence of this code. Obtain the operator's current topology and authorization before interacting with real equipment.
+
+## Completed baseline, 2026-12-02
+
+- STL and ASTF workspaces; synthetic demo; dark/light themes.
+- Multiple streams/templates with individual settings, PG/template group mapping, per-port and per-group results.
+- Click a row's Edit action to expand/collapse its editor directly under that row. Switching rows preserves independent settings.
+- Timed/Continuous modes, confirmation before Start, real manual Stop.
+- Compact collapsed protocol bar, automatic/manual gateway ARP, basic bounded IGMPv2 unsolicited reports and Leave.
+- Scalar/list stream-ID compatibility, valid ID zero, partial-compile cleanup, idle ownership release on graceful shutdown.
+- 37 API/protocol tests; real SDK offline profile compilation; frontend production build.
+- Functional low-rate real STL tests: 300/300 packets each way in a three-second run; 987/987 each way in a Continuous run stopped by the operator. These are observations, not reproducible public hardware fixtures or performance certifications.
+
+The operator's installation was left idle with no IGMP schedule. Public-source portability changes were not deployed back to that installation during publication.
+
+## Important discoveries to preserve
+
+1. `add_streams()` on real TRex v3.08 can return an integer, not a list. Zero is valid.
+2. After a partial compile, local metadata alone is insufficient; synchronize the engine's definitions before cleanup.
+3. A connected engine and acquired ports do not prove the routed test path works. Explicit ARP preparation fixed an observed one-way failure.
+4. An unowned read-only session must request explicit visible port IDs for SDK `get_stats()`; SDK defaults use owned ports.
+5. A stream with no received packets must not display zero latency as a measurement.
+6. ARP preparation only covers configured port IPs. VM-generated hosts require proper return paths or emulation.
+7. IGMP reports currently provide packet generation only: no query-response timing, suppression or verified DUT group state.
+8. One tested v3.08 binary crashed before NIC initialization with `--arp-refresh-period 0`; do not blindly add that option as a workaround. Engine startup is outside this app.
+
+## Suggested next work
+
+1. Add Playwright CI coverage for row editing, mode changes, compile failures, Start/Stop, protocol expansion and reload/reconnect. Current CI includes API tests and an HTTP smoke test, not browser automation.
+2. Refactor the large `App.tsx` and process-wide backend session into smaller components/modules without changing their tested semantics. Improve keyboard navigation and narrow-screen table behavior.
+3. Implement complete IGMPv2 host behavior or integrate a suitable TRex EMU service. Include incoming-query timers, report suppression, receive filters, per-port VLAN configuration and externally verified membership before calling it full multicast support.
+4. Validate ASTF on isolated hardware. Engine restart/mode conversion remains a separate operator step; the UI must report mode mismatch clearly.
+5. Add durable profiles/session recovery and robust reconnect handling. Do not adopt another operator's running traffic or silently force ownership.
+6. Make allowed lab networks and rate budgets deployment-configurable, with secure defaults and tests.
+7. Expand STL packet/VM/burst/PCAP support and ASTF application options incrementally; keep measurement availability honest.
+
+## Known limits
+
+No live ASTF verification, multicast forwarding certification, line-rate benchmark, calibrated latency accuracy, IPv6 builder, PCAP replay, multi-user arbitration, application login or durable session store. IGMP session duration is bounded separately from benchmark run mode.
+
+A first API hydration failure may require refreshing the page; initialization/reconnect UX deserves coverage. Continuous mode relies on operator Stop or graceful backend shutdown, not browser lifetime. A hard crash is not guaranteed to stop traffic.
+
+## Definition of done for a follow-up
+
+Keep synthetic and hardware data separate, pass the existing CI, add meaningful regression checks for changed behavior, document remaining measurement gaps, and update this handoff when the baseline changes. Do not add credentials, live state files, home addresses, device identifiers, captures or private launchers to the public history.

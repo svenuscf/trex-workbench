@@ -1,0 +1,330 @@
+import importlib
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+api = importlib.import_module('backend.app')
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setattr(api, 'bench', api.Bench())
+    monkeypatch.setattr(api, 'REPORTS', tmp_path)
+    monkeypatch.setattr(api, 'LIVE_ENABLED', False)
+    with TestClient(api.app, headers={'X-TRex-Workbench': '1'}) as c:
+        yield c
+
+
+def connect(c, mode='STL'):
+    response = c.post('/api/connect', json={'driver': 'demo', 'mode': mode})
+    assert response.status_code == 200
+    assert response.json()['owned'] == []
+    assert not response.json()['running']
+
+
+def prepare(c, mode='STL', **changes):
+    connect(c, mode)
+    assert c.post('/api/acquire', json={'ports': [0, 1]}).status_code == 200
+    profile = {'duration': 1, **changes}
+    if mode == 'ASTF':
+        profile.update(protocol='TCP', latency=False)
+    return c.post('/api/profile', json=profile)
+
+
+@pytest.mark.parametrize('mode', ['STL', 'ASTF'])
+def test_bounded_demo_run_and_report(client, mode):
+    assert prepare(client, mode).status_code == 200
+    assert client.post('/api/start', json={}).status_code == 422
+    started = client.post('/api/start', json={'confirmation': 'START'}).json()
+    assert started['running']
+    assert client.post('/api/release').status_code == 409
+    assert client.post('/api/connect', json={'mode': 'STL'}).status_code == 409
+    api.bench.started -= 2
+    api.bench.previous_tick -= 2
+    finished = client.get('/api/state').json()
+    assert not finished['running']
+    assert finished['metrics']['tx_packets'] > 0
+    assert 'synthetic' in finished['last_result']
+    result = client.post('/api/report').json()
+    report = client.get(result['url'])
+    assert report.status_code == 200
+    assert report.json()['driver'] == 'demo'
+    assert 'Synthetic' in report.json()['raw']['source']
+    assert client.get('/api/reports/not-a-report').status_code == 404
+
+
+@pytest.mark.parametrize('profile', [
+    {'src_ip': '192.168.99.10'}, {'dst_ip': '8.8.8.8'},
+    {'rate': 100001}, {'rate': 2, 'unit': 'percent'},
+    {'duration': 301}, {'protocol': 'TCP', 'latency': True},
+    {'ports': [0, 0]}, {'src_ip': '10.255.255.255', 'flows': 2},
+])
+def test_profile_limits(client, profile):
+    connect(client)
+    assert client.post('/api/profile', json=profile).status_code == 422
+
+
+def test_ownership_links_and_pairs(client):
+    connect(client)
+    assert client.post('/api/start', json={'confirmation': 'START'}).status_code == 409
+    assert client.post('/api/profile', json={}).status_code == 409
+    client.post('/api/acquire', json={'ports': [2]})
+    assert client.post('/api/profile', json={'ports': [2]}).status_code == 409
+    connect(client, 'ASTF')
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    assert client.post('/api/profile', json={'ports': [0], 'protocol': 'TCP', 'latency': False}).status_code == 422
+
+
+def test_local_control_guards_and_live_lock(client):
+    assert client.post('/api/connect', json={}, headers={'Origin': 'https://untrusted.example'}).status_code == 403
+    assert client.get('/api/state', headers={'Host': 'untrusted.example'}).status_code == 403
+    with TestClient(api.app) as no_header:
+        assert no_header.post('/api/connect', json={}).status_code == 403
+    connect(client)
+    api.bench.driver = 'live'
+    assert client.post('/api/acquire', json={'ports': [0]}).status_code == 403
+
+
+def test_do_not_adopt_other_operators_run(client):
+    class OtherRun:
+        def get_port_info(self): return [{'index': 0, 'link': 'UP', 'status': 'TRANSMITTING'}]
+        def get_acquired_ports(self): return []
+        def get_stats(self, ports):
+            assert ports == [0]
+            return {}
+        def get_active_ports(self): return [0]
+    api.bench.connected = True
+    api.bench.driver = 'live'
+    api.bench.client = OtherRun()
+    state = client.get('/api/state').json()
+    assert not state['running']
+    assert state['ports'][0]['link']
+    assert state['ports'][0]['state'] == 'TRANSMITTING'
+
+
+def test_multi_stream_compile_and_counters(client):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [{'id': 11, 'port': 0, 'pg_id': 1011, 'rate': 1000},
+               {'id': 12, 'port': 0, 'pg_id': 1012, 'rate': 2000},
+               {'id': 13, 'port': 1, 'pg_id': 1013, 'rate': 4000, 'enabled': False}]
+    result = client.post('/api/profile', json={'streams': streams}).json()
+    assert result['profile']['ports'] == [0]  # No start on a port containing only disabled streams.
+    assert [s['pg_id'] for s in result['stream_stats']] == [1011, 1012]
+    assert [s['stream_id'] for s in result['stream_stats']] == [0, 1]
+    client.post('/api/start', json={'confirmation': 'START'})
+    api.bench.started -= 2
+    api.bench.previous_tick -= 2
+    result = client.get('/api/state').json()
+    assert result['stream_stats'][1]['tx_packets'] == result['stream_stats'][0]['tx_packets'] * 2
+    assert result['port_stats'][0]['tx_packets'] == sum(r['tx_packets'] for r in result['stream_stats'])
+    assert result['port_stats'][1]['tx_packets'] == 0
+    assert client.post('/api/stop').json()['running'] is False
+
+
+@pytest.mark.parametrize('streams', [
+    [{'id': 1, 'pg_id': 5}, {'id': 1, 'pg_id': 6}],
+    [{'id': 1, 'pg_id': 5}, {'id': 2, 'pg_id': 5}],
+    [{'id': 1, 'pg_id': 5, 'enabled': False}],
+    [{'id': 1, 'pg_id': 5, 'rate': 60000}, {'id': 2, 'pg_id': 6, 'rate': 60000}],
+    [{'id': 1, 'pg_id': 5, 'port': 2}],
+])
+def test_invalid_stream_configurations(client, streams):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    assert client.post('/api/profile', json={'streams': streams}).status_code == 422
+
+
+def test_astf_multiple_templates_and_associations(client):
+    connect(client, 'ASTF')
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [{'id': i, 'pg_id': 1000+i, 'protocol': 'TCP', 'latency': False, 'dst_port': 79+i} for i in (1, 2)]
+    profile = {'protocol': 'TCP', 'latency': False, 'streams': streams}
+    result = client.post('/api/profile', json=profile)
+    assert result.status_code == 200
+    assert [r['tg_name'] for r in result.json()['stream_stats']] == ['stream-1', 'stream-2']
+    streams[1]['dst_port'] = 80
+    assert client.post('/api/profile', json=profile).status_code == 422
+
+
+def test_live_pg_counter_normalization():
+    from backend.traffic import stl_counter
+    raw = {'flow_stats': {1001: {'tx_pkts': {0: 100, 'total': 100}, 'rx_pkts': {1: 99, 'total': 99}, 'tx_pps': {'total': 10}}},
+           'latency': {1001: {'latency': {'average': 12, 'jitter': .4}, 'err_cntrs': {'dropped': 1}}}}
+    result = stl_counter({'pg_id': 1001}, raw)
+    assert result['tx_packets'] == 100 and result['rx_packets'] == 99
+    assert result['rx_by_port'][1] == 99
+    assert result['latency_us'] == 12
+    assert result['rx_bps'] is None
+    assert not stl_counter({'pg_id': 1002}, raw)['available']
+
+
+def test_no_received_packets_has_no_latency_measurement():
+    from backend.traffic import stl_counter
+    result = stl_counter({'pg_id': 1001}, {
+        'flow_stats': {1001: {'rx_pkts': {'total': 0}}},
+        'latency': {1001: {'latency': {'average': 0, 'jitter': 0}}}})
+    assert result['latency_us'] is None and result['jitter_us'] is None
+
+
+@pytest.mark.parametrize('fail', [False, True])
+def test_gateway_preflight_restores_normal_mode_on_failure(fail):
+    from backend.traffic import resolve_gateways
+    calls = []
+    class SDK:
+        def get_port_info(self):
+            return [{'index': 0, 'layer_mode': 'IPv4'}, {'index': 1, 'layer_mode': 'Ethernet'},
+                    {'index': 2, 'layer_mode': 'IPv4'}]
+        def set_service_mode(self, **kwargs): calls.append(kwargs)
+        def resolve(self, **kwargs):
+            assert kwargs == {'ports': [0], 'retries': 2, 'verbose': False}
+            if fail: raise RuntimeError('Gateway unreachable')
+    if fail:
+        with pytest.raises(RuntimeError, match='Gateway unreachable'):
+            resolve_gateways(SDK(), [0, 1])
+    else:
+        resolve_gateways(SDK(), [0, 1])
+    assert calls == [{'ports': [0], 'enabled': True}, {'ports': [0], 'enabled': False}]
+
+
+def test_partial_compile_can_be_retried_without_stale_profile(client, monkeypatch):
+    from backend import traffic
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+    monkeypatch.setattr(traffic, 'compile_stl', lambda entry: entry)
+
+    class Live:
+        fail = True
+        added = 0
+        removed = []
+        attached = {}
+        def get_port(self, port):
+            class Port:
+                def sync_streams(inner): return True
+                def get_all_streams(inner):
+                    return {i: type('Stream', (), {'get_pg_id': lambda self, pg=pg: pg})()
+                            for i, pg in enumerate(self.attached.get(port, []))}
+            return Port()
+        def get_port_info(self): return [{'index': i, 'link': 'UP'} for i in (0, 1)]
+        def get_acquired_ports(self): return [0, 1]
+        def get_active_ports(self): return []
+        def get_active_pgids(self): return {'flow_stats': [5001] if self.added else [], 'latency': []}
+        def remove_all_streams(self, ports):
+            self.removed.append(ports)
+            for port in ports: self.attached[port] = []
+        def add_streams(self, stream, ports):
+            self.added += 1
+            if self.fail and self.added == 2:
+                raise RuntimeError('Simulated second-stream compilation failure')
+            self.attached.setdefault(ports[0], []).append(stream.pg_id)
+            return self.added - 1
+        def get_stats(self, ports):
+            assert ports == [0, 1]
+            return {}
+        def get_pgid_stats(self, ids): return {}
+
+    live = Live()
+    api.bench.connected, api.bench.driver, api.bench.client = True, 'live', live
+    streams = [{'id': i, 'pg_id': 5000+i} for i in (1, 2)]
+    assert client.post('/api/profile', json={'streams': streams}).status_code == 409
+    assert api.bench.profile is None
+    assert [r['pg_id'] for r in api.bench.stream_map] == [5001, 5002]
+    assert api.bench.stream_map[0]['stream_id'] == 0
+    assert client.post('/api/start', json={'confirmation': 'START'}).status_code == 409
+    api.bench.stream_map = []  # Simulate a backend restart after the failed RPC.
+    live.fail = False
+    result = client.post('/api/profile', json={'streams': [
+        {'id': 1, 'pg_id': 5001, 'port': 0}, {'id': 3, 'pg_id': 5003, 'port': 1}]})
+    assert result.status_code == 200
+    assert result.json()['profile']['ports'] == [0, 1]
+    assert live.removed[-1] == [0, 1]
+
+
+@pytest.mark.parametrize('response,expected', [(0, 0), (7, 7), ([0], 0), ([7], 7)])
+def test_sdk_scalar_and_list_stream_id(response, expected):
+    from backend.traffic import stream_id
+    assert stream_id(response) == expected
+
+
+@pytest.mark.parametrize('running,release', [(False, True), (True, False)])
+def test_shutdown_releases_idle_ownership_without_stopping_traffic(running, release):
+    class SDK:
+        def disconnect(self, **kwargs):
+            assert kwargs == {'stop_traffic': False, 'release_ports': release}
+            self.called = True
+    bench = api.Bench()
+    sdk = SDK()
+    bench.client, bench.running = sdk, running
+    bench.close()
+    assert sdk.called
+    assert bench.client is None
+
+
+@pytest.mark.parametrize('leave,dst,kind', [(False, '239.1.2.3', 0x16), (True, '224.0.0.2', 0x17)])
+def test_igmp_wire_format(leave, dst, kind):
+    import ipaddress
+    from backend.protocols import igmp_frame, checksum
+    wire = igmp_frame('02:00:00:00:00:01', '10.0.0.2', '239.1.2.3', leave)
+    assert len(wire) == 60
+    assert wire[:6] == bytes.fromhex('01005e000002' if leave else '01005e010203')
+    assert wire[14] == 0x46 and wire[22:24] == bytes([1, 2])
+    assert wire[30:34] == ipaddress.IPv4Address(dst).packed
+    assert wire[34:38] == bytes.fromhex('94040000')
+    assert wire[38] == kind and wire[39] == 0
+    assert checksum(wire[14:38]) == 0 and checksum(wire[38:46]) == 0
+    assert wire[42:46] == ipaddress.IPv4Address('239.1.2.3').packed
+
+
+def test_igmp_controls_are_bounded_and_require_ownership(client):
+    connect(client)
+    body = {'ports': [0, 1], 'group': '239.1.1.1', 'duration': 5}
+    assert client.post('/api/igmp/join', json=body).status_code == 409
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    assert client.post('/api/arp', json={'ports': [0, 1]}).status_code == 200
+    joined = client.post('/api/igmp/join', json=body).json()
+    assert len(joined['memberships']) == 2
+    assert all(m['reports'] == 1 for m in joined['memberships'])
+    for row in api.bench.memberships.values(): row['next'] = 0
+    api.bench.protocol_tick()
+    assert all(m['reports'] == 2 for m in api.bench.memberships.values())
+    for row in api.bench.memberships.values(): row['expires'] = 0
+    api.bench.protocol_tick()
+    assert not api.bench.memberships
+    for changes in ({'group': '224.0.0.1'}, {'group': '1.2.3.4'}, {'interval': 0}, {'duration': 301}):
+        assert client.post('/api/igmp/join', json=body | changes).status_code == 422
+    client.post('/api/igmp/join', json=body)
+    assert client.post('/api/igmp/leave', json=body).json()['memberships'] == []
+    client.post('/api/igmp/join', json=body)
+    assert client.post('/api/release', json={}).json()['memberships'] == []
+
+
+@pytest.mark.parametrize('mode', ['STL', 'ASTF'])
+def test_continuous_run_ignores_timed_duration_until_stop(client, mode):
+    assert prepare(client, mode, continuous=True).status_code == 200
+    assert client.post('/api/start', json={'confirmation': 'START'}).json()['running']
+    api.bench.started -= 400
+    api.bench.previous_tick -= 400
+    state = client.get('/api/state').json()
+    assert state['running'] and state['elapsed'] >= 400
+    assert state['profile']['continuous']
+    assert not client.post('/api/stop', json={}).json()['running']
+
+
+def test_live_continuous_uses_sdk_unlimited_duration_and_shutdown_stops(monkeypatch):
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+    calls = []
+    class SDK:
+        def get_port_info(self): return [{'index': 0, 'link': 'UP'}]
+        def get_acquired_ports(self): return [0]
+        def get_active_ports(self): return []
+        def start(self, **kwargs): calls.append(('start', kwargs))
+        def stop(self, **kwargs): calls.append(('stop', kwargs))
+        def disconnect(self, **kwargs): calls.append(('disconnect', kwargs))
+    bench = api.Bench()
+    bench.connected, bench.driver, bench.client = True, 'live', SDK()
+    bench.profile = api.Profile(ports=[0], continuous=True)
+    bench.start()
+    assert calls == [('start', {'ports': [0], 'mult': '1', 'duration': -1, 'force': False})]
+    bench.close()
+    assert calls[1:] == [('stop', {'ports': [0]}), ('disconnect', {'stop_traffic': False, 'release_ports': True})]
+
