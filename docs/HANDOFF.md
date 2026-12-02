@@ -34,12 +34,13 @@ The operator's installation was left idle with no IGMP schedule. Public-source p
 
 ## Suggested next work
 
-1. Refactor the process-wide backend session (`backend/app.py`) into smaller modules without changing tested semantics.
-2. Implement complete IGMPv2 host behavior or integrate a suitable TRex EMU service. Include incoming-query timers, report suppression, receive filters, per-port VLAN configuration and externally verified membership before calling it full multicast support.
-3. Validate ASTF on isolated hardware. Engine restart/mode conversion remains a separate operator step; the UI must report mode mismatch clearly.
-4. Add durable profiles/session recovery and robust reconnect handling. Do not adopt another operator's running traffic or silently force ownership.
-5. Make allowed lab networks and rate budgets deployment-configurable, with secure defaults and tests.
-6. Expand STL packet/VM/burst/PCAP support and ASTF application options incrementally; keep measurement availability honest.
+See the prioritized [Roadmap & planned enhancements](../README.md#roadmap--planned-enhancements) in `README.md`. Key next tracks:
+
+1. Per-PG latency histogram charts (TRex already returns `histogram` buckets) and STL QoS/encap headers (`DSCP/ECN`, `QinQ`, `VXLAN`, `TTL`, MAC overrides).
+2. Commercial-style **Endpoint Groups (Device Groups) → Traffic Items** abstraction tying ports, VLANs, CIDRs, ARP/GARP, IGMP, and future EMU hosts to stream bindings.
+3. Automated **RFC 2544 / Y.1564** binary-search throughput and frame-size sweep runner.
+4. PCAP replay, live ASTF validation (with explicit engine mode-mismatch reporting), and TRex EMU integration for full stateful host emulation (ARP/ND responder, query-responsive IGMP, DHCP, BGP).
+5. Durable workspace/profile persistence across restarts, configurable allowed-network profiles, and splitting `backend/app.py` into smaller modules without changing tested semantics.
 
 ## Known limits
 
