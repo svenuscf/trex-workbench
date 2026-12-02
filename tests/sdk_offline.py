@@ -42,9 +42,14 @@ if __name__ == '__main__':
     bench.mode = 'STL'
     bench.apply(api.Profile(streams=[api.Stream(id=1, port=0, pg_id=1001),
         api.Stream(id=2, port=0, pg_id=1002, protocol='TCP', latency=False, rate=250, flows=16),
-        api.Stream(id=3, port=1, pg_id=1003, unit='mbps', rate=5)]))
-    assert len(bench.stream_map) == 3
-    print('STL mixed-rate multi-stream + PG IDs: passed')
+        api.Stream(id=3, port=1, pg_id=1003, unit='mbps', rate=5),
+        api.Stream(id=4, port=0, pg_id=1004, protocol='ICMP', flows=4, tx_mode='single_burst', total_pkts=200),
+        api.Stream(id=5, port=1, pg_id=1005, ip_version=6, protocol='UDP', src_ip='fd00:10::2', dst_ip='fd00:20::2',
+                   frame_size=128, flows=8, tx_mode='multi_burst', burst_pkts=50, burst_count=4, ibg_us=50000),
+        api.Stream(id=6, port=1, pg_id=1006, ip_version=6, protocol='ICMPv6', icmp_type=128,
+                   src_ip='2001:db8:1::2', dst_ip='2001:db8:2::2', frame_size=128)]))
+    assert len(bench.stream_map) == 6
+    print('STL mixed-rate, ICMP, IPv6, Single/Multi-Burst + PG IDs: passed')
     bench.mode = 'ASTF'
     bench.apply(api.Profile(protocol='TCP', latency=False, streams=[
         api.Stream(id=1, port=0, pg_id=1001, protocol='TCP', latency=False, dst_port=80, flows=256),

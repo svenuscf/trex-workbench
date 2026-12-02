@@ -57,7 +57,7 @@ export default function Sidebar({
             </div>
             <div className="brand-text">
               <span className="brand-name">TRex</span>
-              <span className="brand-sub">WORKBENCH · 0.2</span>
+              <span className="brand-sub">WORKBENCH · 0.3</span>
             </div>
           </div>
           <button

@@ -1,27 +1,45 @@
 import type { Limits, Mode, Port, Stream, ValidationIssue } from './types';
+import { minFrameBytes } from './api';
 
-interface Subnet {
+interface SubnetV4 {
   label: string;
   base: number;
   mask: number;
 }
 
-const LAB_SUBNETS: Subnet[] = [
+const LAB_SUBNETS_V4: SubnetV4[] = [
   { label: '10.0.0.0/8', base: ipv4ToInt('10.0.0.0')!, mask: 0xff000000 >>> 0 },
   { label: '172.16.0.0/12', base: ipv4ToInt('172.16.0.0')!, mask: 0xfff00000 >>> 0 },
   { label: '20.0.0.0/24', base: ipv4ToInt('20.0.0.0')!, mask: 0xffffff00 >>> 0 },
 ];
 
-const MGMT_SUBNET: Subnet = {
+const MGMT_SUBNET_V4: SubnetV4 = {
   label: '192.168.0.0/16',
   base: ipv4ToInt('192.168.0.0')!,
   mask: 0xffff0000 >>> 0,
 };
 
-const IGMP_SCOPED: Subnet = {
+const MCAST_V4: SubnetV4 = {
   label: '239.0.0.0/8',
   base: ipv4ToInt('239.0.0.0')!,
   mask: 0xff000000 >>> 0,
+};
+
+interface SubnetV6 {
+  label: string;
+  prefix: bigint;
+  prefixLen: number;
+}
+
+const LAB_SUBNETS_V6: SubnetV6[] = [
+  { label: 'fd00::/8', prefix: ipv6ToBigInt('fd00::')!, prefixLen: 8 },
+  { label: '2001:db8::/32', prefix: ipv6ToBigInt('2001:db8::')!, prefixLen: 32 },
+];
+
+const MCAST_V6: SubnetV6 = {
+  label: 'ff05::/16',
+  prefix: ipv6ToBigInt('ff05::')!,
+  prefixLen: 16,
 };
 
 export function ipv4ToInt(value: string): number | null {
@@ -39,52 +57,87 @@ export function ipv4ToInt(value: string): number | null {
   return result;
 }
 
-export function intToIpv4(value: number): string {
-  return [
-    (value >>> 24) & 255,
-    (value >>> 16) & 255,
-    (value >>> 8) & 255,
-    value & 255,
-  ].join('.');
+export function ipv6ToBigInt(value: string): bigint | null {
+  const trimmed = value.trim().toLowerCase();
+  if (!trimmed || trimmed.includes('.')) return null;
+  const halves = trimmed.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  if (halves.length === 1 && left.length !== 8) return null;
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 2 && missing < 1) return null;
+  const groups = halves.length === 2 ? [...left, ...Array<string>(missing).fill('0'), ...right] : left;
+  if (groups.length !== 8) return null;
+  let result = 0n;
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    result = (result << 16n) | BigInt(parseInt(g, 16));
+  }
+  return result;
 }
 
-function inSubnet(ip: number, subnet: Subnet): boolean {
+function inSubnetV4(ip: number, subnet: SubnetV4): boolean {
   return ((ip & subnet.mask) >>> 0) === subnet.base;
 }
 
-function matchingLabSubnet(ip: number): Subnet | null {
-  return LAB_SUBNETS.find((net) => inSubnet(ip, net)) ?? null;
+function inSubnetV6(ip: bigint, subnet: SubnetV6): boolean {
+  const shift = BigInt(128 - subnet.prefixLen);
+  return (ip >> shift) === (subnet.prefix >> shift);
 }
 
 export function validateMulticastGroup(group: string): string | null {
   const ip = ipv4ToInt(group);
   if (ip === null) return 'Enter a valid IPv4 multicast address (239.0.0.0/8).';
-  if (!inSubnet(ip, IGMP_SCOPED)) return 'IGMPv2 group must be within 239.0.0.0/8.';
+  if (!inSubnetV4(ip, MCAST_V4)) return 'IGMPv2 group must be within 239.0.0.0/8.';
   return null;
 }
 
 export interface PortBudget {
   port: number;
-  ratio: number; // 0..1+ where 1.0 = 100% of safety cap
+  speedGbps: number;
+  pctOfLine: number;
+  ratio: number;
   streamCount: number;
 }
 
 export function computePortBudgets(
   streams: Stream[],
-  limits: Limits = { pps: 100000, mbps: 100, percent: 1, duration: 300 },
+  ports: Port[] = [],
+  limits: Limits = { pps: 14880952, mbps: 10000, percent: 100, duration: 300 },
 ): PortBudget[] {
-  const map = new Map<number, { ratio: number; streamCount: number }>();
+  const speedMap = new Map(ports.map((p) => [p.id, p.speed || 10]));
+  const map = new Map<number, { pctOfLine: number; unitRatio: number; streamCount: number }>();
   for (const stream of streams) {
     if (!stream.enabled) continue;
+    const speedGbps = speedMap.get(stream.port) ?? 10;
+    const rateVal = Number.isFinite(stream.rate) ? stream.rate : 0;
+    const pct =
+      stream.unit === 'percent'
+        ? rateVal
+        : stream.unit === 'mbps'
+          ? (rateVal / (speedGbps * 1000)) * 100
+          : ((rateVal * (stream.frame_size + 20) * 8) / (speedGbps * 1e9)) * 100;
     const cap = limits[stream.unit] || 1;
-    const prev = map.get(stream.port) ?? { ratio: 0, streamCount: 0 };
-    prev.ratio += (Number.isFinite(stream.rate) ? stream.rate : 0) / cap;
+    const prev = map.get(stream.port) ?? { pctOfLine: 0, unitRatio: 0, streamCount: 0 };
+    prev.pctOfLine += pct;
+    prev.unitRatio += rateVal / cap;
     prev.streamCount += 1;
     map.set(stream.port, prev);
   }
   return Array.from(map.entries())
     .sort((a, b) => a[0] - b[0])
-    .map(([port, data]) => ({ port, ...data }));
+    .map(([port, data]) => {
+      const speedGbps = speedMap.get(port) ?? 10;
+      const pctCap = limits.percent || 100;
+      return {
+        port,
+        speedGbps,
+        pctOfLine: data.pctOfLine,
+        ratio: Math.max(data.pctOfLine / pctCap, data.unitRatio),
+        streamCount: data.streamCount,
+      };
+    });
 }
 
 export function validateProfile(params: {
@@ -103,8 +156,9 @@ export function validateProfile(params: {
     ports,
     duration,
     continuous,
-    limits = { pps: 100000, mbps: 100, percent: 1, duration: 300 },
+    limits = { pps: 14880952, mbps: 10000, percent: 100, duration: 300 },
   } = params;
+  const effectiveLimits = limits;
   const issues: ValidationIssue[] = [];
   const enabled = streams.filter((s) => s.enabled);
 
@@ -145,67 +199,167 @@ export function validateProfile(params: {
   const portById = new Map(ports.map((p) => [p.id, p]));
 
   for (const s of streams) {
-    const prefix = `${s.name || `#${s.id}`}`;
-    const src = ipv4ToInt(s.src_ip);
-    const dst = ipv4ToInt(s.dst_ip);
+    const prefix = s.name || `#${s.id}`;
 
-    if (src === null) {
-      issues.push({
-        id: `src-${s.id}`,
-        streamId: s.id,
-        field: 'src_ip',
-        message: `${prefix}: Source IPv4 is not a valid address.`,
-      });
-    } else if (inSubnet(src, MGMT_SUBNET)) {
-      issues.push({
-        id: `src-mgmt-${s.id}`,
-        streamId: s.id,
-        field: 'src_ip',
-        message: `${prefix}: 192.168/16 management networks cannot be used as traffic endpoints.`,
-      });
-    } else {
-      const net = matchingLabSubnet(src);
-      if (!net) {
+    if (s.ip_version === 4) {
+      if (s.protocol === 'ICMPv6') {
         issues.push({
-          id: `src-lab-${s.id}`,
+          id: `proto-v4-${s.id}`,
+          streamId: s.id,
+          field: 'protocol',
+          tab: 'headers',
+          message: `${prefix}: ICMPv6 requires IPv6; select ICMP for IPv4.`,
+        });
+      }
+      const src = ipv4ToInt(s.src_ip);
+      const dst = ipv4ToInt(s.dst_ip);
+      if (src === null) {
+        issues.push({
+          id: `src-${s.id}`,
           streamId: s.id,
           field: 'src_ip',
-          message: `${prefix}: Source IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.`,
+          tab: 'headers',
+          message: `${prefix}: Source IPv4 is invalid.`,
         });
-      } else if (s.flows > 1) {
-        const end = (src + Math.max(0, Math.floor(s.flows) - 1)) >>> 0;
-        if (end < src || !inSubnet(end, net)) {
+      } else if (inSubnetV4(src, MGMT_SUBNET_V4)) {
+        issues.push({
+          id: `src-mgmt-${s.id}`,
+          streamId: s.id,
+          field: 'src_ip',
+          tab: 'headers',
+          message: `${prefix}: 192.168/16 management networks cannot be used as traffic endpoints.`,
+        });
+      } else {
+        const net = LAB_SUBNETS_V4.find((n) => inSubnetV4(src, n));
+        if (!net) {
           issues.push({
-            id: `flows-range-${s.id}`,
+            id: `src-lab-${s.id}`,
             streamId: s.id,
-            field: 'flows',
-            message: `${prefix}: ${s.flows} source flows starting at ${s.src_ip} exceed ${net.label}.`,
+            field: 'src_ip',
+            tab: 'headers',
+            message: `${prefix}: Source IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.`,
+          });
+        } else if (s.flows > 1) {
+          const end = (src + Math.max(0, Math.floor(s.flows) - 1)) >>> 0;
+          if (end < src || !inSubnetV4(end, net)) {
+            issues.push({
+              id: `flows-range-${s.id}`,
+              streamId: s.id,
+              field: 'flows',
+              tab: 'headers',
+              message: `${prefix}: ${s.flows} source flows starting at ${s.src_ip} exceed ${net.label}.`,
+            });
+          }
+        }
+      }
+
+      if (dst === null) {
+        issues.push({
+          id: `dst-${s.id}`,
+          streamId: s.id,
+          field: 'dst_ip',
+          tab: 'headers',
+          message: `${prefix}: Destination IPv4 is invalid.`,
+        });
+      } else if (inSubnetV4(dst, MGMT_SUBNET_V4)) {
+        issues.push({
+          id: `dst-mgmt-${s.id}`,
+          streamId: s.id,
+          field: 'dst_ip',
+          tab: 'headers',
+          message: `${prefix}: 192.168/16 management networks cannot be used as traffic endpoints.`,
+        });
+      } else {
+        const dstOk =
+          LAB_SUBNETS_V4.some((n) => inSubnetV4(dst, n)) ||
+          (s.protocol === 'UDP' && inSubnetV4(dst, MCAST_V4));
+        if (!dstOk) {
+          issues.push({
+            id: `dst-lab-${s.id}`,
+            streamId: s.id,
+            field: 'dst_ip',
+            tab: 'headers',
+            message: `${prefix}: Destination IPv4 must be in 10/8, 172.16/12, 20.0.0/24 (or 239/8 for UDP multicast).`,
           });
         }
       }
-    }
+    } else {
+      if (s.protocol === 'ICMP') {
+        issues.push({
+          id: `proto-v6-${s.id}`,
+          streamId: s.id,
+          field: 'protocol',
+          tab: 'headers',
+          message: `${prefix}: Use ICMPv6 for IPv6 streams.`,
+        });
+      }
+      const src = ipv6ToBigInt(s.src_ip);
+      const dst = ipv6ToBigInt(s.dst_ip);
+      if (src === null) {
+        issues.push({
+          id: `src-${s.id}`,
+          streamId: s.id,
+          field: 'src_ip',
+          tab: 'headers',
+          message: `${prefix}: Source IPv6 is invalid.`,
+        });
+      } else {
+        const net = LAB_SUBNETS_V6.find((n) => inSubnetV6(src, n));
+        if (!net) {
+          issues.push({
+            id: `src-lab-${s.id}`,
+            streamId: s.id,
+            field: 'src_ip',
+            tab: 'headers',
+            message: `${prefix}: Source IPv6 must be in fd00::/8 or 2001:db8::/32.`,
+          });
+        } else if (s.flows > 1) {
+          if (s.protocol === 'ICMPv6') {
+            issues.push({
+              id: `icmpv6-flows-${s.id}`,
+              streamId: s.id,
+              field: 'flows',
+              tab: 'headers',
+              message: `${prefix}: ICMPv6 supports 1 source flow (hardware checksum limit).`,
+            });
+          } else {
+            const low32 = src & 0xffffffffn;
+            const end = src + BigInt(Math.max(0, Math.floor(s.flows) - 1));
+            if (low32 + BigInt(s.flows - 1) > 0xffffffffn || !inSubnetV6(end, net)) {
+              issues.push({
+                id: `flows-range-${s.id}`,
+                streamId: s.id,
+                field: 'flows',
+                tab: 'headers',
+                message: `${prefix}: IPv6 source flow range exceeds ${net.label} / low 32 bits.`,
+              });
+            }
+          }
+        }
+      }
 
-    if (dst === null) {
-      issues.push({
-        id: `dst-${s.id}`,
-        streamId: s.id,
-        field: 'dst_ip',
-        message: `${prefix}: Destination IPv4 is not a valid address.`,
-      });
-    } else if (inSubnet(dst, MGMT_SUBNET)) {
-      issues.push({
-        id: `dst-mgmt-${s.id}`,
-        streamId: s.id,
-        field: 'dst_ip',
-        message: `${prefix}: 192.168/16 management networks cannot be used as traffic endpoints.`,
-      });
-    } else if (!matchingLabSubnet(dst)) {
-      issues.push({
-        id: `dst-lab-${s.id}`,
-        streamId: s.id,
-        field: 'dst_ip',
-        message: `${prefix}: Destination IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.`,
-      });
+      if (dst === null) {
+        issues.push({
+          id: `dst-${s.id}`,
+          streamId: s.id,
+          field: 'dst_ip',
+          tab: 'headers',
+          message: `${prefix}: Destination IPv6 is invalid.`,
+        });
+      } else {
+        const dstOk =
+          LAB_SUBNETS_V6.some((n) => inSubnetV6(dst, n)) ||
+          (s.protocol === 'UDP' && inSubnetV6(dst, MCAST_V6));
+        if (!dstOk) {
+          issues.push({
+            id: `dst-lab-${s.id}`,
+            streamId: s.id,
+            field: 'dst_ip',
+            tab: 'headers',
+            message: `${prefix}: Destination IPv6 must be in fd00::/8, 2001:db8::/32 (or ff05::/16 for UDP).`,
+          });
+        }
+      }
     }
 
     if (!Number.isInteger(s.pg_id) || s.pg_id < 1 || s.pg_id > 65535) {
@@ -213,7 +367,8 @@ export function validateProfile(params: {
         id: `pg-range-${s.id}`,
         streamId: s.id,
         field: 'pg_id',
-        message: `${prefix}: PG ID must be between 1 and 65535.`,
+        tab: 'headers',
+        message: `${prefix}: PG ID must be 1–65535.`,
       });
     } else {
       const list = seenPg.get(s.pg_id) ?? [];
@@ -221,13 +376,35 @@ export function validateProfile(params: {
       seenPg.set(s.pg_id, list);
     }
 
-    if (!Number.isInteger(s.dst_port) || s.dst_port < 1 || s.dst_port > 65535) {
-      issues.push({
-        id: `dport-${s.id}`,
-        streamId: s.id,
-        field: 'dst_port',
-        message: `${prefix}: Destination port must be 1–65535.`,
-      });
+    if (s.protocol === 'UDP' || s.protocol === 'TCP') {
+      if (!Number.isInteger(s.dst_port) || s.dst_port < 1 || s.dst_port > 65535) {
+        issues.push({
+          id: `dport-${s.id}`,
+          streamId: s.id,
+          field: 'dst_port',
+          tab: 'headers',
+          message: `${prefix}: Destination port must be 1–65535.`,
+        });
+      }
+    } else {
+      if (!Number.isInteger(s.icmp_type) || s.icmp_type < 0 || s.icmp_type > 255) {
+        issues.push({
+          id: `icmptype-${s.id}`,
+          streamId: s.id,
+          field: 'icmp_type',
+          tab: 'headers',
+          message: `${prefix}: ICMP type must be 0–255.`,
+        });
+      }
+      if (!Number.isInteger(s.icmp_code) || s.icmp_code < 0 || s.icmp_code > 255) {
+        issues.push({
+          id: `icmpcode-${s.id}`,
+          streamId: s.id,
+          field: 'icmp_code',
+          tab: 'headers',
+          message: `${prefix}: ICMP code must be 0–255.`,
+        });
+      }
     }
 
     if (mode === 'STL') {
@@ -236,6 +413,7 @@ export function validateProfile(params: {
           id: `port-unselected-${s.id}`,
           streamId: s.id,
           field: 'port',
+          tab: 'headers',
           message: `${prefix}: Tx Port P${s.port} is not in the selected port list.`,
         });
       }
@@ -245,15 +423,18 @@ export function validateProfile(params: {
           id: `port-nolink-${s.id}`,
           streamId: s.id,
           field: 'port',
+          tab: 'headers',
           message: `${prefix}: Tx Port P${s.port} has no link.`,
         });
       }
-      if (!Number.isFinite(s.frame_size) || s.frame_size < 64 || s.frame_size > 9000) {
+      const minBytes = minFrameBytes(s);
+      if (!Number.isFinite(s.frame_size) || s.frame_size < minBytes || s.frame_size > 9000) {
         issues.push({
           id: `frame-${s.id}`,
           streamId: s.id,
           field: 'frame_size',
-          message: `${prefix}: Frame size must be 64–9000 bytes.`,
+          tab: 'rate',
+          message: `${prefix}: Frame size must be ${minBytes}–9000 bytes.`,
         });
       }
       if (s.vlan !== null && (!Number.isInteger(s.vlan) || s.vlan < 1 || s.vlan > 4094)) {
@@ -261,6 +442,7 @@ export function validateProfile(params: {
           id: `vlan-${s.id}`,
           streamId: s.id,
           field: 'vlan',
+          tab: 'headers',
           message: `${prefix}: VLAN ID must be 1–4094 or blank.`,
         });
       }
@@ -270,15 +452,55 @@ export function validateProfile(params: {
           id: `rate-${s.id}`,
           streamId: s.id,
           field: 'rate',
+          tab: 'rate',
           message: `${prefix}: Rate must be > 0 and ≤ ${cap.toLocaleString()} ${s.unit}.`,
         });
+      }
+      if (s.tx_mode === 'single_burst' && (!Number.isInteger(s.total_pkts) || s.total_pkts < 1 || s.total_pkts > 10_000_000)) {
+        issues.push({
+          id: `total-pkts-${s.id}`,
+          streamId: s.id,
+          field: 'total_pkts',
+          tab: 'rate',
+          message: `${prefix}: Burst total packets must be 1–10,000,000.`,
+        });
+      }
+      if (s.tx_mode === 'multi_burst') {
+        if (!Number.isInteger(s.burst_pkts) || s.burst_pkts < 1 || s.burst_pkts > 1_000_000) {
+          issues.push({
+            id: `burst-pkts-${s.id}`,
+            streamId: s.id,
+            field: 'burst_pkts',
+            tab: 'rate',
+            message: `${prefix}: Packets per burst must be 1–1,000,000.`,
+          });
+        }
+        if (!Number.isInteger(s.burst_count) || s.burst_count < 1 || s.burst_count > 100_000) {
+          issues.push({
+            id: `burst-count-${s.id}`,
+            streamId: s.id,
+            field: 'burst_count',
+            tab: 'rate',
+            message: `${prefix}: Burst count must be 1–100,000.`,
+          });
+        }
+        if (!Number.isFinite(s.ibg_us) || s.ibg_us < 0 || s.ibg_us > 60_000_000) {
+          issues.push({
+            id: `ibg-${s.id}`,
+            streamId: s.id,
+            field: 'ibg_us',
+            tab: 'rate',
+            message: `${prefix}: Inter-burst gap must be 0–60,000,000 µs.`,
+          });
+        }
       }
       if (s.protocol === 'TCP' && s.latency) {
         issues.push({
           id: `tcp-lat-${s.id}`,
           streamId: s.id,
           field: 'latency',
-          message: `${prefix}: STL latency counters require UDP.`,
+          tab: 'rate',
+          message: `${prefix}: STL latency counters require UDP or ICMP.`,
         });
       }
     } else {
@@ -292,6 +514,7 @@ export function validateProfile(params: {
           id: `cps-${s.id}`,
           streamId: s.id,
           field: 'cps',
+          tab: 'rate',
           message: `${prefix}: CPS must be 1–10,000.`,
         });
       }
@@ -300,6 +523,7 @@ export function validateProfile(params: {
           id: `resp-${s.id}`,
           streamId: s.id,
           field: 'response_bytes',
+          tab: 'rate',
           message: `${prefix}: Response size must be 64–65,536 bytes.`,
         });
       }
@@ -313,6 +537,7 @@ export function validateProfile(params: {
           id: `dup-pg-${pg}-${streamId}`,
           streamId,
           field: 'pg_id',
+          tab: 'headers',
           message: `Duplicate PG ID ${pg} — every stream must have a unique PG ID.`,
         });
       }
@@ -327,17 +552,23 @@ export function validateProfile(params: {
             id: `dup-dport-${dport}-${streamId}`,
             streamId,
             field: 'dst_port',
+            tab: 'headers',
             message: `Duplicate destination port ${dport} — ASTF templates require unique server ports.`,
           });
         }
       }
     }
   } else {
-    for (const b of computePortBudgets(streams, limits)) {
-      if (b.ratio > 1.00000001) {
+    for (const b of computePortBudgets(streams, ports, effectiveLimits)) {
+      if (b.pctOfLine > effectiveLimits.percent + 0.0001) {
         issues.push({
           id: `budget-p${b.port}`,
-          message: `Combined rate on P${b.port} is ${(b.ratio * 100).toFixed(0)}% of the per-port safety budget (max 100%).`,
+          message: `Combined L1 rate on P${b.port} is ${b.pctOfLine.toFixed(1)}% of ${b.speedGbps}G (max ${effectiveLimits.percent}%).`,
+        });
+      } else if (b.ratio > 1.000001) {
+        issues.push({
+          id: `budget-p${b.port}`,
+          message: `Combined rate on P${b.port} exceeds the configured per-port budget (${(b.ratio * 100).toFixed(0)}%).`,
         });
       }
     }

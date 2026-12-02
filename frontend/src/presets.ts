@@ -1,0 +1,279 @@
+import type { Mode, Stream } from './types';
+import { normalizeStream } from './api';
+
+export interface TrafficPreset {
+  id: string;
+  mode: Mode;
+  category: 'Core' | 'Burst' | 'IPv6' | 'Multicast' | 'Stateful';
+  title: string;
+  summary: string;
+  build: (ports: number[]) => Partial<Stream>[];
+}
+
+export const TRAFFIC_PRESETS: TrafficPreset[] = [
+  {
+    id: 'stl-imix',
+    mode: 'STL',
+    category: 'Core',
+    title: 'IMIX Standard (3 streams)',
+    summary: '64 B (58%) + 576 B (33%) + 1500 B (9%) IPv4 UDP mix',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        { name: 'IMIX · 64 B UDP (58%)', port: p0, frame_size: 64, rate: 580, unit: 'pps', protocol: 'UDP', latency: true },
+        { name: 'IMIX · 576 B UDP (33%)', port: p0, frame_size: 576, rate: 330, unit: 'pps', protocol: 'UDP', latency: false },
+        { name: 'IMIX · 1500 B UDP (9%)', port: p0, frame_size: 1500, rate: 90, unit: 'pps', protocol: 'UDP', latency: false },
+      ];
+    },
+  },
+  {
+    id: 'stl-bidir-udp',
+    mode: 'STL',
+    category: 'Core',
+    title: 'Bidirectional UDP Latency (2 streams)',
+    summary: 'P0 ↔ P1 128 B UDP with PG latency & jitter',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      const p1 = ports[1] ?? p0;
+      return [
+        { name: 'UDP probe · P0 → P1', port: p0, src_ip: '10.0.0.2', dst_ip: '20.0.0.2', frame_size: 128, rate: 1000, protocol: 'UDP', latency: true },
+        { name: 'UDP probe · P1 → P0', port: p1, src_ip: '20.0.0.2', dst_ip: '10.0.0.2', frame_size: 128, rate: 1000, protocol: 'UDP', latency: true },
+      ];
+    },
+  },
+  {
+    id: 'stl-icmp-ping',
+    mode: 'STL',
+    category: 'Core',
+    title: 'ICMPv4 Ping / Reachability',
+    summary: '64 B Echo Request (Type 8 / Code 0), 100 pps',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        { name: 'ICMPv4 Echo Request', port: p0, protocol: 'ICMP', icmp_type: 8, icmp_code: 0, frame_size: 64, rate: 100, latency: true },
+      ];
+    },
+  },
+  {
+    id: 'stl-10g-line-rate',
+    mode: 'STL',
+    category: 'Core',
+    title: '100% Line-Rate Throughput (2 streams)',
+    summary: 'Bidirectional 1500 B UDP @ 100% port line rate',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      const p1 = ports[1] ?? p0;
+      return [
+        { name: '100% Line Rate · P0 → P1', port: p0, src_ip: '10.0.0.2', dst_ip: '20.0.0.2', frame_size: 1500, rate: 100, unit: 'percent', protocol: 'UDP', latency: false },
+        { name: '100% Line Rate · P1 → P0', port: p1, src_ip: '20.0.0.2', dst_ip: '10.0.0.2', frame_size: 1500, rate: 100, unit: 'percent', protocol: 'UDP', latency: false },
+      ];
+    },
+  },
+  {
+    id: 'stl-jumbo',
+    mode: 'STL',
+    category: 'Core',
+    title: 'Jumbo Frame 9000 B (2 streams)',
+    summary: 'Bidirectional 9000 B UDP throughput check',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      const p1 = ports[1] ?? p0;
+      return [
+        { name: 'Jumbo 9000 B · P0 → P1', port: p0, src_ip: '10.0.0.2', dst_ip: '20.0.0.2', frame_size: 9000, rate: 50, unit: 'mbps', protocol: 'UDP', latency: false },
+        { name: 'Jumbo 9000 B · P1 → P0', port: p1, src_ip: '20.0.0.2', dst_ip: '10.0.0.2', frame_size: 9000, rate: 50, unit: 'mbps', protocol: 'UDP', latency: false },
+      ];
+    },
+  },
+  {
+    id: 'stl-tcp-sweep',
+    mode: 'STL',
+    category: 'Core',
+    title: 'TCP SYN Flow Sweep (256 flows)',
+    summary: '256 sequential source IPs to TCP port 443',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        { name: 'TCP SYN 256-flow sweep', port: p0, protocol: 'TCP', dst_port: 443, flows: 256, frame_size: 128, rate: 2000, latency: false },
+      ];
+    },
+  },
+  {
+    id: 'stl-microburst',
+    mode: 'STL',
+    category: 'Burst',
+    title: 'Microburst Buffer Stress (Multi-Burst)',
+    summary: '10 bursts × 500 pkts @ 10k pps, 100 ms IBG',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        {
+          name: 'Microburst · 10×500 pkts',
+          port: p0,
+          protocol: 'UDP',
+          frame_size: 512,
+          rate: 10000,
+          unit: 'pps',
+          tx_mode: 'multi_burst',
+          burst_pkts: 500,
+          burst_count: 10,
+          ibg_us: 100_000,
+          isg_us: 0,
+          latency: true,
+        },
+      ];
+    },
+  },
+  {
+    id: 'stl-single-burst',
+    mode: 'STL',
+    category: 'Burst',
+    title: 'Single Burst Counter Proof',
+    summary: 'Exact 2,000-packet burst @ 5,000 pps for drop check',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        {
+          name: 'Single burst · 2,000 pkts',
+          port: p0,
+          protocol: 'UDP',
+          frame_size: 128,
+          rate: 5000,
+          unit: 'pps',
+          tx_mode: 'single_burst',
+          total_pkts: 2000,
+          isg_us: 0,
+          latency: true,
+        },
+      ];
+    },
+  },
+  {
+    id: 'stl-multicast',
+    mode: 'STL',
+    category: 'Multicast',
+    title: 'Multicast UDP (239.1.1.1)',
+    summary: 'Pairs with IGMPv2 Join 239.1.1.1 on UDP port 5001',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        {
+          name: 'Multicast UDP · 239.1.1.1',
+          port: p0,
+          protocol: 'UDP',
+          src_ip: '10.0.0.2',
+          dst_ip: '239.1.1.1',
+          dst_port: 5001,
+          frame_size: 256,
+          rate: 500,
+          latency: true,
+        },
+      ];
+    },
+  },
+  {
+    id: 'stl-ipv6-udp',
+    mode: 'STL',
+    category: 'IPv6',
+    title: 'IPv6 UDP Baseline (2 streams)',
+    summary: 'ULA fd00:10::2 ↔ fd00:20::2, 128 B UDP',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      const p1 = ports[1] ?? p0;
+      return [
+        { name: 'IPv6 UDP · P0 → P1', port: p0, ip_version: 6, protocol: 'UDP', src_ip: 'fd00:10::2', dst_ip: 'fd00:20::2', frame_size: 128, rate: 1000, latency: true },
+        { name: 'IPv6 UDP · P1 → P0', port: p1, ip_version: 6, protocol: 'UDP', src_ip: 'fd00:20::2', dst_ip: 'fd00:10::2', frame_size: 128, rate: 1000, latency: true },
+      ];
+    },
+  },
+  {
+    id: 'stl-icmpv6',
+    mode: 'STL',
+    category: 'IPv6',
+    title: 'IPv6 ICMPv6 Echo Request',
+    summary: '2001:db8:1::2 → 2001:db8:2::2, Type 128 / Code 0',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        {
+          name: 'ICMPv6 Echo Request',
+          port: p0,
+          ip_version: 6,
+          protocol: 'ICMPv6',
+          icmp_type: 128,
+          icmp_code: 0,
+          src_ip: '2001:db8:1::2',
+          dst_ip: '2001:db8:2::2',
+          frame_size: 128,
+          flows: 1,
+          rate: 100,
+          latency: true,
+        },
+      ];
+    },
+  },
+  {
+    id: 'astf-http-small',
+    mode: 'ASTF',
+    category: 'Stateful',
+    title: 'HTTP Small (1 KiB)',
+    summary: '100 CPS · 256 clients · 1,024 B TCP response',
+    build: () => [
+      { name: 'HTTP Small 1 KiB', protocol: 'TCP', latency: false, cps: 100, flows: 256, response_bytes: 1024, dst_port: 80 },
+    ],
+  },
+  {
+    id: 'astf-http-medium',
+    mode: 'ASTF',
+    category: 'Stateful',
+    title: 'HTTP Medium (16 KiB)',
+    summary: '50 CPS · 512 clients · 16,384 B TCP response',
+    build: () => [
+      { name: 'HTTP Medium 16 KiB', protocol: 'TCP', latency: false, cps: 50, flows: 512, response_bytes: 16384, dst_port: 8080 },
+    ],
+  },
+  {
+    id: 'astf-http-heavy',
+    mode: 'ASTF',
+    category: 'Stateful',
+    title: 'HTTP Heavy (64 KiB)',
+    summary: '20 CPS · 256 clients · 65,536 B TCP response',
+    build: () => [
+      { name: 'HTTP Heavy 64 KiB', protocol: 'TCP', latency: false, cps: 20, flows: 256, response_bytes: 65536, dst_port: 8443 },
+    ],
+  },
+];
+
+export function instantiatePreset(
+  preset: TrafficPreset,
+  existing: Stream[],
+  selectedPorts: number[],
+  replace: boolean,
+): Stream[] {
+  const baseList = replace ? [] : existing;
+  let nextId = Math.max(0, ...baseList.map((s) => s.id)) + 1;
+  let nextPg = Math.max(1000, ...baseList.map((s) => s.pg_id)) + 1;
+  const usedAstfPorts = new Set(baseList.map((s) => s.dst_port));
+
+  const created = preset.build(selectedPorts).map((partial) => {
+    let dstPort = partial.dst_port ?? 80;
+    if (preset.mode === 'ASTF') {
+      while (usedAstfPorts.has(dstPort) && dstPort < 65535) dstPort += 1;
+      usedAstfPorts.add(dstPort);
+    }
+    const stream = normalizeStream(
+      {
+        ...partial,
+        id: nextId,
+        pg_id: nextPg,
+        dst_port: dstPort,
+      },
+      nextId,
+      partial.port ?? selectedPorts[0] ?? 0,
+    );
+    nextId += 1;
+    nextPg += 1;
+    return stream;
+  });
+
+  return [...baseList, ...created];
+}

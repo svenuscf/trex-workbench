@@ -6,17 +6,18 @@ An open-source traffic-testing workbench for Cisco TRex, with an instrument-styl
 
 The web UI uses React/TypeScript and a Python/FastAPI adapter to the official TRex Python SDK. TRex's existing C++/DPDK engine generates the traffic. This project does not rewrite that engine and is not affiliated with Ixia or Spirent.
 
-**Status: early functional prototype, version 0.2.** STL has passed low-rate, bidirectional hardware tests. ASTF profile compilation has been checked against the real SDK, but live ASTF has not yet been validated. A clearly labelled synthetic demo works without TRex or special hardware.
+**Status: functional prototype, version 0.3.** STL has passed low-rate, bidirectional hardware tests. ICMP, IPv6, Single/Multi-Burst, and ASTF profile compilation have been verified offline against the real TRex v3.08 SDK; live hardware validation of those new profiles remains pending. A clearly labelled synthetic demo works without TRex or special hardware.
 
 ## What works
 
-- Light/dark themes and a traffic-item table with add, duplicate, enable, remove and inline editing. Each existing item opens its editor directly below its row.
-- Multiple IPv4 UDP/TCP STL streams per port, with optional VLAN tagging, source-IP variation, frame size, individual rates and unique packet group IDs.
+- Light/dark themes, sticky live telemetry/run bar, an uninterrupted traffic-item matrix (with preset library, add, duplicate, enable, remove, JSON import/export, and per-port rate budget meters), and a docked tabbed Stream Inspector (`Headers & L2–L4` and `Framing, Rate & Burst`).
+- Multiple IPv4 and IPv6 STL streams per port (`UDP`, `TCP`, `ICMP`, `ICMPv6`), optional 802.1Q VLAN tagging, source-IP VM variation, frame-size presets, Continuous / Single Burst (`STLTXSingleBurst`) / Multi-Burst (`STLTXMultiBurst`) TX modes, and unique packet group IDs.
+- Built-in traffic stream presets (IMIX Standard, Bidirectional UDP Latency, ICMPv4 Ping, Jumbo 9000 B, TCP SYN Sweep, Microburst Buffer Stress, Single Burst Counter Proof, Multicast UDP `239.1.1.1`, IPv6 UDP, ICMPv6 Echo, and ASTF HTTP Small/Medium/Heavy).
 - Multiple ASTF TCP request/response templates, named template groups, client pools, CPS and response payload sizes.
 - Non-forced port acquisition; compile and confirmation before Start; **Timed** and **Continuous** runs; manual Stop.
-- Per-port and per-PG/template statistics, throughput history, raw-counter inspection, JSON profiles and snapshot reports.
-- Automatic IPv4 gateway ARP preparation before STL runs, plus manual Resolve ARP.
-- Compact, expandable port-protocol controls for basic IGMPv2 report generation: Join, periodic unsolicited reports, Leave and session expiry.
+- Per-port and per-PG/template statistics, interactive throughput chart with hover inspection and pause, inline raw-counter JSON inspection, JSON profiles and snapshot reports.
+- Automatic IPv4 gateway ARP preparation (including stream VLANs) + Gratuitous ARP (GARP) announcements for stream source IPs, manual Resolve ARP, and bounded periodic ARP/GARP keepalive schedules.
+- Expandable port-protocol controls for periodic IGMPv2 report generation (optional 802.1Q VLAN tag): Join, periodic unsolicited reports, per-row Leave and session expiry.
 - Read-only terminal monitor, including per-port and per-stream counters.
 
 See [project intent](docs/PROJECT_INTENT.md), [architecture](docs/ARCHITECTURE.md) and [the next-agent handoff](docs/HANDOFF.md).
@@ -69,7 +70,7 @@ Keep web and RPC access private. The launcher binds the web app to loopback; res
 
 **Run modes:** Timed permits 1–300 seconds. Continuous passes `duration=-1` to TRex and runs until Stop. Closing the browser does not stop either mode. Graceful backend shutdown stops its own Continuous run and releases ports; idle shutdown releases reservations without stopping another process's traffic. An abrupt crash may leave traffic or reservations behind. Inspect the engine before attempting recovery; there is no force-acquire UI.
 
-**Limits:** combined STL rates per port are capped at 100,000 pps, 100 Mbps or 1% line rate, with mixed units sharing a conservative combined budget. ASTF has a 10,000 total CPS cap and a 64 KiB response limit. Supported lab addresses are currently hardcoded to `10/8`, `172.16/12` and the isolated example range `20.0.0/24`. The last range is public address space and must remain isolated. `192.168/16` management destinations are rejected. These limits require development before general deployment.
+**Limits:** combined STL rates per port default to full **10 GbE line rate** (100% / 10,000 Mbps / 14,880,952 pps @ 64 B), validated against actual port link speed (`TREX_GUI_MAX_PERCENT`, `TREX_GUI_MAX_MBPS`, `TREX_GUI_MAX_PPS`, `TREX_GUI_MAX_DURATION` allow tighter deployment caps). ASTF has a 10,000 total CPS cap and a 64 KiB response limit. Supported lab addresses are `10/8`, `172.16/12`, `20.0.0/24` (plus `239/8` UDP destination) for IPv4, and `fd00::/8`, `2001:db8::/32` (plus `ff05::/16` UDP destination) for IPv6. `192.168/16` management destinations are rejected.
 
 **ARP:** each STL Start temporarily enters service mode on configured IPv4 ports, resolves gateways, and leaves service mode before traffic. A resolution error prevents Start. This prepares the configured port IPs; it does not emulate arbitrary hosts or resolve every source IP generated by a stream's VM.
 

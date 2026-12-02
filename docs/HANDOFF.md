@@ -14,8 +14,9 @@ This repository is the portable public source. Private deployment scripts, live 
 - Timed/Continuous modes, confirmation before Start, real manual Stop.
 - Compact collapsed protocol bar, automatic/manual gateway ARP, basic bounded IGMPv2 unsolicited reports and Leave.
 - Scalar/list stream-ID compatibility, valid ID zero, partial-compile cleanup, idle ownership release on graceful shutdown.
-- Modular React/TypeScript frontend (`frontend/src/components/`, `styles/tokens.css` + `workbench.css`) with sticky telemetry/run strip, dynamic port selectors, real-time pre-compile validation, per-port rate budget meters, interactive SVG throughput chart with hover inspection and pause, sortable/filterable statistics with inline raw JSON inspection, per-row IGMPv2 Leave actions, keyboard-accessible modal (`Escape`), resilient first-load retry UX, and narrow-viewport support.
-- 37 API/protocol tests; real SDK offline profile compilation; frontend production build; 7 Playwright E2E browser tests integrated into GitHub Actions CI.
+- Modular React/TypeScript frontend (`frontend/src/components/`, `styles/tokens.css` + `workbench.css`) with sticky telemetry/run strip, uninterrupted Traffic Matrix + docked tabbed Stream Inspector (`Headers & L2–L4` / `Framing, Rate & Burst`), preset library (`presets.ts`), dynamic port selectors, real-time IPv4/IPv6 pre-compile validation, per-port rate budget meters, interactive SVG throughput chart with hover inspection and pause, sortable/filterable statistics with inline raw JSON inspection, keyboard-accessible modal (`Escape`), resilient first-load retry UX, and narrow-viewport support.
+- STL protocols & TX modes: IPv4/IPv6 (`UDP`, `TCP`, `ICMP`, `ICMPv6`), Single Burst (`STLTXSingleBurst`), Multi-Burst (`STLTXMultiBurst`), `isg` start delay, IPv4 `239/8` & IPv6 `ff05::/16` multicast UDP destinations, VLAN-aware gateway ARP + RFC 5227 stream GARP announcements, and bounded periodic ARP/GARP keepalive alongside periodic IGMPv2 (with optional VLAN tag and per-row Stop/Leave).
+- 41 API/protocol tests; real TRex v3.08 SDK offline profile compilation (UDP, TCP, ICMP, IPv6, ICMPv6, Single/Multi-Burst, ASTF); frontend production build; 8 Playwright E2E browser tests integrated into GitHub Actions CI.
 - Functional low-rate real STL tests: 300/300 packets each way in a three-second run; 987/987 each way in a Continuous run stopped by the operator. These are observations, not reproducible public hardware fixtures or performance certifications.
 
 The operator's installation was left idle with no IGMP schedule. Public-source portability changes were not deployed back to that installation during publication.
@@ -42,7 +43,7 @@ The operator's installation was left idle with no IGMP schedule. Public-source p
 
 ## Known limits
 
-No live ASTF verification, multicast forwarding certification, line-rate benchmark, calibrated latency accuracy, IPv6 builder, PCAP replay, multi-user arbitration, application login or durable session store. IGMP session duration is bounded separately from benchmark run mode.
+No live ASTF verification, live IPv6/ICMP/burst hardware certification, multicast forwarding certification, line-rate benchmark, calibrated latency accuracy, IPv6 ND responder, PCAP replay, multi-user arbitration, application login or durable session store. IGMP and periodic ARP sessions are bounded separately from benchmark run mode.
 
 Continuous mode relies on operator Stop or graceful backend shutdown, not browser lifetime. A hard crash is not guaranteed to stop traffic.
 

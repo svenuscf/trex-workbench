@@ -56,13 +56,32 @@ def test_bounded_demo_run_and_report(client, mode):
 
 @pytest.mark.parametrize('profile', [
     {'src_ip': '192.168.99.10'}, {'dst_ip': '8.8.8.8'},
-    {'rate': 100001}, {'rate': 2, 'unit': 'percent'},
+    {'rate': 15_000_000}, {'rate': 101, 'unit': 'percent'}, {'rate': 10001, 'unit': 'mbps'},
     {'duration': 301}, {'protocol': 'TCP', 'latency': True},
     {'ports': [0, 0]}, {'src_ip': '10.255.255.255', 'flows': 2},
 ])
 def test_profile_limits(client, profile):
     connect(client)
     assert client.post('/api/profile', json=profile).status_code == 422
+
+
+def test_full_10g_line_rate_and_env_cap_override(client, monkeypatch):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    # Full 100% line rate and 10,000 Mbps succeed by default on 10G ports
+    assert client.post('/api/profile', json={'streams': [
+        {'id': 1, 'port': 0, 'pg_id': 5001, 'rate': 100, 'unit': 'percent'},
+        {'id': 2, 'port': 1, 'pg_id': 5002, 'rate': 10000, 'unit': 'mbps'},
+    ]}).status_code == 200
+    # 1 Mpps @ 1500B exceeds 10G L1 (121.6%) and must be rejected
+    assert client.post('/api/profile', json={'streams': [
+        {'id': 1, 'port': 0, 'pg_id': 5001, 'rate': 1_000_000, 'unit': 'pps', 'frame_size': 1500},
+    ]}).status_code == 422
+    # Deployment env override enforces a tighter cap
+    monkeypatch.setenv('TREX_GUI_MAX_PERCENT', '1')
+    assert client.post('/api/profile', json={'streams': [
+        {'id': 1, 'port': 0, 'pg_id': 5001, 'rate': 2, 'unit': 'percent'},
+    ]}).status_code == 422
 
 
 def test_ownership_links_and_pairs(client):
@@ -128,7 +147,7 @@ def test_multi_stream_compile_and_counters(client):
     [{'id': 1, 'pg_id': 5}, {'id': 1, 'pg_id': 6}],
     [{'id': 1, 'pg_id': 5}, {'id': 2, 'pg_id': 5}],
     [{'id': 1, 'pg_id': 5, 'enabled': False}],
-    [{'id': 1, 'pg_id': 5, 'rate': 60000}, {'id': 2, 'pg_id': 6, 'rate': 60000}],
+    [{'id': 1, 'pg_id': 5, 'rate': 60, 'unit': 'percent'}, {'id': 2, 'pg_id': 6, 'rate': 50, 'unit': 'percent'}],
     [{'id': 1, 'pg_id': 5, 'port': 2}],
 ])
 def test_invalid_stream_configurations(client, streams):
@@ -328,3 +347,108 @@ def test_live_continuous_uses_sdk_unlimited_duration_and_shutdown_stops(monkeypa
     assert calls == [('start', {'ports': [0], 'mult': '1', 'duration': -1, 'force': False})]
     bench.close()
     assert calls[1:] == [('stop', {'ports': [0]}), ('disconnect', {'stop_traffic': False, 'release_ports': True})]
+
+
+def test_icmp_ipv6_and_multicast_validation_and_compile(client):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [
+        {'id': 1, 'port': 0, 'pg_id': 2001, 'protocol': 'ICMP', 'icmp_type': 8, 'icmp_code': 0,
+         'src_ip': '10.0.0.2', 'dst_ip': '20.0.0.2', 'flows': 4, 'latency': True},
+        {'id': 2, 'port': 0, 'pg_id': 2002, 'protocol': 'UDP',
+         'src_ip': '10.0.0.2', 'dst_ip': '239.1.1.1', 'latency': False},
+        {'id': 3, 'port': 1, 'pg_id': 2003, 'ip_version': 6, 'protocol': 'UDP',
+         'src_ip': 'fd00:10::2', 'dst_ip': 'fd00:20::2', 'frame_size': 128, 'flows': 8, 'latency': True},
+        {'id': 4, 'port': 1, 'pg_id': 2004, 'ip_version': 6, 'protocol': 'ICMPv6',
+         'icmp_type': 128, 'icmp_code': 0, 'src_ip': '2001:db8:1::2', 'dst_ip': '2001:db8:2::2',
+         'frame_size': 128, 'flows': 1, 'latency': True},
+    ]
+    res = client.post('/api/profile', json={'streams': streams})
+    assert res.status_code == 200
+    assert len(res.json()['stream_stats']) == 4
+
+    # Invalid pairings must be rejected
+    for bad in [
+        {'ip_version': 4, 'protocol': 'ICMPv6'},
+        {'ip_version': 6, 'protocol': 'ICMP', 'src_ip': 'fd00::1', 'dst_ip': 'fd00::2', 'frame_size': 128},
+        {'ip_version': 6, 'protocol': 'UDP', 'src_ip': '2606:4700::1', 'dst_ip': 'fd00::2', 'frame_size': 128},
+        {'ip_version': 6, 'protocol': 'ICMPv6', 'src_ip': 'fd00::1', 'dst_ip': 'fd00::2', 'frame_size': 128, 'flows': 4},
+        {'ip_version': 6, 'protocol': 'TCP', 'src_ip': 'fd00::1', 'dst_ip': 'fd00::2', 'frame_size': 64, 'latency': False},
+        {'ip_version': 4, 'protocol': 'UDP', 'src_ip': '239.1.1.1', 'dst_ip': '10.0.0.2'},
+    ]:
+        assert client.post('/api/profile', json=bad).status_code == 422
+
+
+def test_single_and_multi_burst_demo_completion(client):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [
+        {'id': 1, 'port': 0, 'pg_id': 3001, 'rate': 1000, 'tx_mode': 'single_burst', 'total_pkts': 500},
+        {'id': 2, 'port': 1, 'pg_id': 3002, 'rate': 1000, 'tx_mode': 'multi_burst',
+         'burst_pkts': 100, 'burst_count': 3, 'ibg_us': 200000},
+    ]
+    assert client.post('/api/profile', json={'duration': 10, 'streams': streams}).status_code == 200
+    assert client.post('/api/start', json={'confirmation': 'START'}).json()['running']
+    # Advance elapsed by 2s: single_burst needs 0.5s; multi_burst needs 3*0.1 + 2*0.2 = 0.7s -> both finished
+    api.bench.started -= 2.0
+    api.bench.previous_tick -= 2.0
+    state = client.get('/api/state').json()
+    assert not state['running']
+    assert 'finite burst' in state['last_result']
+    assert state['stream_stats'][0]['tx_packets'] == 500
+    assert state['stream_stats'][1]['tx_packets'] == 300
+
+
+def test_garp_and_tagged_igmp_wire_format():
+    import ipaddress
+    from backend.protocols import garp_frame, igmp_frame
+    wire = garp_frame('02:00:00:00:00:01', '10.0.0.2')
+    assert len(wire) == 60
+    assert wire[:6] == b'\xff\xff\xff\xff\xff\xff'
+    assert wire[6:12] == bytes.fromhex('020000000001')
+    assert wire[12:14] == b'\x08\x06'
+    assert wire[20:22] == b'\x00\x01'  # ARP Request
+    assert wire[28:32] == ipaddress.IPv4Address('10.0.0.2').packed
+    assert wire[38:42] == ipaddress.IPv4Address('10.0.0.2').packed
+
+    tagged_garp = garp_frame('02:00:00:00:00:01', '10.0.0.2', vlan=100)
+    assert tagged_garp[12:16] == b'\x81\x00\x00\x64'
+    assert tagged_garp[16:18] == b'\x08\x06'
+
+    tagged_igmp = igmp_frame('02:00:00:00:00:01', '10.0.0.2', '239.1.2.3', vlan=200)
+    assert tagged_igmp[12:16] == b'\x81\x00\x00\xc8'
+    assert tagged_igmp[16:18] == b'\x08\x00'
+
+
+def test_periodic_arp_schedule_and_vlan_resolve(client):
+    from backend.traffic import resolve_gateways
+    calls = []
+    class VlanSDK:
+        def get_port_info(self):
+            return [{'index': 0, 'layer_mode': 'IPv4'}]
+        def set_service_mode(self, **kwargs): calls.append(('svc', kwargs))
+        def resolve(self, **kwargs): calls.append(('resolve', kwargs))
+    resolve_gateways(VlanSDK(), [0], vlans_by_port={0: {100, 200}})
+    assert calls == [
+        ('svc', {'ports': [0], 'enabled': True}),
+        ('resolve', {'ports': [0], 'retries': 2, 'verbose': False}),
+        ('resolve', {'ports': [0], 'retries': 2, 'verbose': False, 'vlan': 100}),
+        ('resolve', {'ports': [0], 'retries': 2, 'verbose': False, 'vlan': 200}),
+        ('svc', {'ports': [0], 'enabled': False}),
+    ]
+
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    client.post('/api/profile', json={'streams': [
+        {'id': 1, 'port': 0, 'pg_id': 4001, 'src_ip': '10.0.0.5', 'dst_ip': '20.0.0.5', 'vlan': 100},
+    ]})
+    sched = client.post('/api/arp/schedule', json={'ports': [0], 'interval': 15, 'duration': 60, 'announce_streams': True})
+    assert sched.status_code == 200
+    assert len(sched.json()['arp_schedules']) == 1
+    assert sched.json()['arp_schedules'][0]['cycles'] == 1
+    assert sched.json()['arp_schedules'][0]['garps_sent'] == 2  # base port IP + stream IP
+    api.bench.arp_schedules[0]['next'] = 0
+    api.bench.protocol_tick()
+    assert api.bench.arp_schedules[0]['cycles'] == 2
+    assert client.post('/api/arp/stop', json={'ports': [0]}).json()['arp_schedules'] == []
+

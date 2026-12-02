@@ -2,7 +2,9 @@ export type Mode = 'STL' | 'ASTF';
 export type Driver = 'demo' | 'live';
 export type Section = 'workspace' | 'results' | 'events' | 'system';
 export type RateUnit = 'pps' | 'mbps' | 'percent';
-export type L4Protocol = 'UDP' | 'TCP';
+export type IpVersion = 4 | 6;
+export type L4Protocol = 'UDP' | 'TCP' | 'ICMP' | 'ICMPv6';
+export type TxMode = 'continuous' | 'single_burst' | 'multi_burst';
 export type Theme = 'dark' | 'light';
 
 export interface Port {
@@ -22,16 +24,25 @@ export interface Port {
 export interface Packet {
   name: string;
   ports: number[];
+  ip_version: IpVersion;
   protocol: L4Protocol;
   src_ip: string;
   dst_ip: string;
   src_port: number;
   dst_port: number;
+  icmp_type: number;
+  icmp_code: number;
   frame_size: number;
   vlan: number | null;
   flows: number;
   rate: number;
   unit: RateUnit;
+  tx_mode: TxMode;
+  total_pkts: number;
+  burst_pkts: number;
+  burst_count: number;
+  ibg_us: number;
+  isg_us: number;
   duration: number;
   latency: boolean;
   cps: number;
@@ -79,10 +90,24 @@ export interface Membership {
   port: number;
   group: string;
   source: string;
+  vlan?: number | null;
+  interval?: number;
   reports: number;
   last_sent: number;
+  next_send?: number;
   expires: number;
-  interval?: number;
+}
+
+export interface ArpScheduleItem {
+  port: number;
+  source: string;
+  interval: number;
+  announce_streams: boolean;
+  cycles: number;
+  garps_sent: number;
+  last_sent: number;
+  next_send?: number;
+  expires: number;
 }
 
 export interface Counter {
@@ -139,6 +164,7 @@ export interface Snapshot {
   port_stats: Counter[];
   stream_stats: Counter[];
   memberships?: Membership[];
+  arp_schedules?: ArpScheduleItem[];
   limits?: Limits;
 }
 
@@ -152,5 +178,6 @@ export interface ValidationIssue {
   id: string;
   streamId?: number;
   field?: string;
+  tab?: 'headers' | 'rate';
   message: string;
 }

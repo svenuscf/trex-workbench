@@ -6,7 +6,7 @@ interface SystemInfoProps {
 }
 
 export function SystemInfo({ state }: SystemInfoProps) {
-  const limits = state.limits ?? { pps: 100000, mbps: 100, percent: 1, duration: 300 };
+  const limits = state.limits ?? { pps: 14880952, mbps: 10000, percent: 100, duration: 300 };
 
   return (
     <section className="panel system-panel" aria-label="Connection and operating model">
@@ -40,12 +40,17 @@ export function SystemInfo({ state }: SystemInfoProps) {
         </dd>
 
         <dt>Allowed lab networks</dt>
-        <dd className="mono">10.0.0.0/8 · 172.16.0.0/12 · 20.0.0.0/24 (192.168.0.0/16 blocked)</dd>
+        <dd className="mono">
+          IPv4: 10.0.0.0/8 · 172.16.0.0/12 · 20.0.0.0/24 · 239.0.0.0/8 (UDP dst) · 192.168/16 blocked
+          <br />
+          IPv6: fd00::/8 · 2001:db8::/32 · ff05::/16 (UDP dst)
+        </dd>
 
         <dt>STL / ASTF modes</dt>
         <dd>
-          Both workspaces supported; live TRex must already be running in the selected mode. The GUI
-          never starts TRex, binds NIC drivers, or forces port ownership.
+          STL supports IPv4/IPv6 (UDP, TCP, ICMP, ICMPv6), Continuous / Single Burst / Multi-Burst,
+          VLAN-aware gateway ARP + stream GARP, and periodic ARP/IGMPv2. ASTF supports untagged IPv4
+          TCP request/response templates. The GUI never starts TRex, binds NICs, or forces ownership.
         </dd>
 
         <dt>Reports &amp; honesty</dt>
@@ -56,8 +61,8 @@ export function SystemInfo({ state }: SystemInfoProps) {
 
         <dt>Scope limits</dt>
         <dd>
-          Multi-stream IPv4 STL (with PG IDs) and multi-template ASTF. PCAP replay, full IGMP host /
-          EMU state machine, IPv6 builder, and multi-user authentication are not yet implemented.
+          PCAP replay, full query-responsive IGMP/EMU host state machines, IPv6 ND responder, and
+          multi-user authentication are not yet implemented.
         </dd>
       </dl>
     </section>

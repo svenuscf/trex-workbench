@@ -28,7 +28,22 @@ LIVE_ENABLED = os.getenv("TREX_GUI_ALLOW_LIVE_TRAFFIC", "0") == "1"
 SDK = Path(os.getenv("TREX_SDK", "/opt/trex/current/automation/trex_control_plane/interactive"))
 SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
+
 LAB_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "20.0.0.0/24"))
+MCAST_NET_V4 = ipaddress.ip_network("239.0.0.0/8")
+LAB_NETS_V6 = tuple(ipaddress.ip_network(n) for n in ("fd00::/8", "2001:db8::/32"))
+MCAST_NET_V6 = ipaddress.ip_network("ff05::/16")
+MAX_GARP_PER_PORT = 32
+
+
+def rate_limits() -> dict[str, float]:
+    """Deployment-configurable rate caps. Default allows full 10 GbE (100% line rate)."""
+    return {
+        "pps": float(os.getenv("TREX_GUI_MAX_PPS", "14880952")),
+        "mbps": float(os.getenv("TREX_GUI_MAX_MBPS", "10000")),
+        "percent": min(100.0, float(os.getenv("TREX_GUI_MAX_PERCENT", "100"))),
+        "duration": int(os.getenv("TREX_GUI_MAX_DURATION", "300")),
+    }
 
 
 class Connection(BaseModel):
@@ -46,31 +61,55 @@ class Ports(BaseModel):
         return self
 
 
-class Membership(Ports):
-    group: str = '239.1.1.1'
+class ArpRequest(Ports):
+    announce_streams: bool = True
+
+
+class ArpSchedule(Ports):
     interval: int = Field(default=30, ge=5, le=120)
     duration: int = Field(default=300, ge=5, le=300)
+    announce_streams: bool = True
 
-    @model_validator(mode='after')
+
+class OptionalPorts(BaseModel):
+    ports: list[int] | None = Field(default=None, max_length=32)
+
+
+class Membership(Ports):
+    group: str = "239.1.1.1"
+    interval: int = Field(default=30, ge=5, le=120)
+    duration: int = Field(default=300, ge=5, le=300)
+    vlan: int | None = Field(default=None, ge=1, le=4094)
+
+    @model_validator(mode="after")
     def scoped_group(self):
-        if ipaddress.IPv4Address(self.group) not in ipaddress.IPv4Network('239.0.0.0/8'):
-            raise ValueError('Use a 239.0.0.0/8 lab multicast group')
+        if ipaddress.IPv4Address(self.group) not in MCAST_NET_V4:
+            raise ValueError("Use a 239.0.0.0/8 lab multicast group")
         return self
 
 
 class PacketFields(BaseModel):
     name: str = Field(default="IPv4 UDP baseline", min_length=1, max_length=80)
     ports: list[int] = Field(default_factory=lambda: [0, 1], min_length=1, max_length=32)
-    protocol: Literal["UDP", "TCP"] = "UDP"
+    ip_version: Literal[4, 6] = 4
+    protocol: Literal["UDP", "TCP", "ICMP", "ICMPv6"] = "UDP"
     src_ip: str = "10.0.0.2"
     dst_ip: str = "20.0.0.2"
     src_port: int = Field(default=1025, ge=1, le=65535)
     dst_port: int = Field(default=80, ge=1, le=65535)
+    icmp_type: int = Field(default=8, ge=0, le=255)
+    icmp_code: int = Field(default=0, ge=0, le=255)
     frame_size: int = Field(default=128, ge=64, le=9000)
     vlan: int | None = Field(default=None, ge=1, le=4094)
     flows: int = Field(default=1, ge=1, le=4096)
     rate: float = Field(default=1000, gt=0, allow_inf_nan=False)
     unit: Literal["pps", "mbps", "percent"] = "pps"
+    tx_mode: Literal["continuous", "single_burst", "multi_burst"] = "continuous"
+    total_pkts: int = Field(default=1000, ge=1, le=10_000_000)
+    burst_pkts: int = Field(default=100, ge=1, le=1_000_000)
+    burst_count: int = Field(default=10, ge=1, le=100_000)
+    ibg_us: float = Field(default=100_000.0, ge=0.0, le=60_000_000.0, allow_inf_nan=False)
+    isg_us: float = Field(default=0.0, ge=0.0, le=60_000_000.0, allow_inf_nan=False)
     duration: int = Field(default=10, ge=1, le=300)
     latency: bool = True
     cps: int = Field(default=100, ge=1, le=10000)
@@ -78,23 +117,57 @@ class PacketFields(BaseModel):
 
     @model_validator(mode="after")
     def validate_packet(self):
-        for address in [self.src_ip, self.dst_ip]:
-            ip = ipaddress.ip_address(address)
-            if ip.version != 4 or not any(ip in n for n in LAB_NETS):
-                raise ValueError("Use lab addresses in 10/8, 172.16/12 or the existing isolated 20.0.0/24 test network")
-            if ip in ipaddress.ip_network("192.168.0.0/16"):
+        src = ipaddress.ip_address(self.src_ip)
+        dst = ipaddress.ip_address(self.dst_ip)
+        if src.version != self.ip_version or dst.version != self.ip_version:
+            raise ValueError(f"Source and destination addresses must both be IPv{self.ip_version}")
+
+        if self.ip_version == 4:
+            if self.protocol == "ICMPv6":
+                raise ValueError("ICMPv6 requires IPv6; use ICMP for IPv4")
+            mgmt = ipaddress.ip_network("192.168.0.0/16")
+            if src in mgmt or dst in mgmt:
                 raise ValueError("Home management networks cannot be traffic-profile endpoints")
+            if not any(src in n for n in LAB_NETS):
+                raise ValueError("Use lab addresses in 10/8, 172.16/12 or the existing isolated 20.0.0/24 test network")
+            dst_allowed = any(dst in n for n in LAB_NETS) or (self.protocol == "UDP" and dst in MCAST_NET_V4)
+            if not dst_allowed:
+                raise ValueError("Use lab addresses in 10/8, 172.16/12, 20.0.0/24, or 239/8 multicast for UDP")
+            base = int(src)
+            last = ipaddress.IPv4Address(base + self.flows - 1)
+            if not any(src in n and last in n for n in LAB_NETS):
+                raise ValueError("Source flow range leaves the private lab network")
+        else:
+            if self.protocol == "ICMP":
+                raise ValueError("Use ICMPv6 for IPv6 streams")
+            if not any(src in n for n in LAB_NETS_V6):
+                raise ValueError("Use IPv6 lab addresses in fd00::/8 or 2001:db8::/32")
+            dst_allowed = any(dst in n for n in LAB_NETS_V6) or (self.protocol == "UDP" and dst in MCAST_NET_V6)
+            if not dst_allowed:
+                raise ValueError("Use IPv6 lab addresses in fd00::/8, 2001:db8::/32, or ff05::/16 multicast for UDP")
+            if self.flows > 1:
+                if self.protocol == "ICMPv6":
+                    raise ValueError("ICMPv6 streams currently support 1 source flow (hardware checksum limit)")
+                low32 = int(src) & 0xffffffff
+                if low32 + self.flows - 1 > 0xffffffff:
+                    raise ValueError("IPv6 source flow range overflows the lower 32 bits")
+                last_v6 = ipaddress.IPv6Address(int(src) + self.flows - 1)
+                if not any(src in n and last_v6 in n for n in LAB_NETS_V6):
+                    raise ValueError("IPv6 source flow range leaves the lab prefix")
+            min_v6_frame = 14 + (4 if self.vlan else 0) + 40 + (20 if self.protocol == "TCP" else 8) + 4
+            if self.frame_size < min_v6_frame:
+                raise ValueError(f"IPv6 {self.protocol} frame size must be at least {min_v6_frame} bytes")
+
         if len(set(self.ports)) != len(self.ports) or any(p < 0 or p > 31 for p in self.ports):
             raise ValueError("Select unique valid port IDs")
-        cap = {"pps": 100000, "mbps": 100, "percent": 1}[self.unit]
+        limits = rate_limits()
+        cap = limits[self.unit]
         if self.rate > cap:
-            raise ValueError(f"Initial live safety limit: {cap} {self.unit} per port")
+            raise ValueError(f"Rate exceeds configured limit: {cap:g} {self.unit} per port")
+        if self.duration > limits["duration"]:
+            raise ValueError(f"Duration exceeds configured limit: {int(limits['duration'])} s")
         if self.protocol == "TCP" and self.latency:
-            raise ValueError("STL latency counters require the UDP profile; disable latency for TCP")
-        base = int(ipaddress.IPv4Address(self.src_ip))
-        last = ipaddress.IPv4Address(base + self.flows - 1)
-        if not any(ipaddress.IPv4Address(base) in n and last in n for n in LAB_NETS):
-            raise ValueError("Source flow range leaves the private lab network")
+            raise ValueError("STL latency counters require UDP or ICMP; disable latency for TCP")
         return self
 
 
@@ -123,12 +196,41 @@ class Profile(PacketFields):
         if self.streams:
             return [s for s in self.streams if s.enabled]
         fields = self.model_dump(exclude={"streams"})
-        return [Stream(**fields, id=i+1, port=port, pg_id=100+port)
+        return [Stream(**fields, id=i + 1, port=port, pg_id=100 + port)
                 for i, port in enumerate(self.ports)]
 
 
 class Start(BaseModel):
     confirmation: Literal["START"]
+
+
+def _demo_burst_state(entry: Stream, pps: float, elapsed: float) -> tuple[float, float, bool]:
+    """Return (cumulative_packets, current_pps, finished) for a finite burst stream."""
+    t = elapsed - entry.isg_us / 1e6
+    if t <= 0:
+        return 0.0, 0.0, False
+    if entry.tx_mode == "single_burst":
+        sent = min(float(entry.total_pkts), pps * t)
+        done = sent >= entry.total_pkts
+        return sent, 0.0 if done else pps, done
+    # multi_burst
+    burst_dur = entry.burst_pkts / max(pps, 1e-6)
+    gap_dur = entry.ibg_us / 1e6
+    cycle = burst_dur + gap_dur
+    total_cap = float(entry.burst_pkts * entry.burst_count)
+    if cycle <= 0:
+        return total_cap, 0.0, True
+    completed_bursts = int(t // cycle)
+    if completed_bursts >= entry.burst_count:
+        return total_cap, 0.0, True
+    in_cycle = t - completed_bursts * cycle
+    if in_cycle < burst_dur:
+        sent = completed_bursts * entry.burst_pkts + min(float(entry.burst_pkts), pps * in_cycle)
+        done = sent >= total_cap
+        return min(total_cap, sent), 0.0 if done else pps, done
+    sent = float((completed_bursts + 1) * entry.burst_pkts)
+    done = completed_bursts + 1 >= entry.burst_count
+    return min(total_cap, sent), 0.0, done
 
 
 class Bench:
@@ -151,6 +253,7 @@ class Bench:
         self.stream_map: list[dict] = []
         self.demo_counts: dict[int, float] = {}
         self.memberships: dict[tuple, dict] = {}
+        self.arp_schedules: dict[int, dict] = {}
 
     def event(self, text: str, level="info"):
         self.events.insert(0, {"id": uuid.uuid4().hex, "time": time.time(), "text": text, "level": level})
@@ -158,9 +261,10 @@ class Bench:
 
     def close(self):
         self.leave_memberships()
+        self.arp_schedules.clear()
         if self.client:
             if self.running and self.profile and self.profile.continuous:
-                self.client.stop(ports=self.profile.ports) if self.mode == 'STL' else self.client.stop()
+                self.client.stop(ports=self.profile.ports) if self.mode == "STL" else self.client.stop()
                 self.running = False
             # A graceful web restart must not leave idle ports reserved by a
             # dead SDK session, and must not stop an active bounded run.
@@ -177,6 +281,7 @@ class Bench:
         if self.running:
             raise HTTPException(409, "Stop the current run before changing connections")
         self.leave_memberships()
+        self.arp_schedules.clear()
         if self.client:
             self.client.disconnect(stop_traffic=False, release_ports=True)
         self.connected = False
@@ -257,6 +362,7 @@ class Bench:
         if self.running:
             raise HTTPException(409, "Stop the run before releasing ports")
         self.leave_memberships()
+        self.arp_schedules.clear()
         if self.driver == "live":
             self.client.release(ports=self.owned) if self.mode == "STL" else self.client.release()
         self.owned = []
@@ -266,76 +372,209 @@ class Bench:
     def protocol_ports(self, ports, idle=True):
         self.require(True)
         self.ports()
-        if self.mode != 'STL' or not set(ports) <= set(self.owned):
-            raise HTTPException(409, 'Acquire the selected STL ports first')
-        if idle and (self.running or (self.driver == 'live' and self.client.get_active_ports())):
-            raise HTTPException(409, 'Stop traffic before changing port protocols')
+        if self.mode != "STL" or not set(ports) <= set(self.owned):
+            raise HTTPException(409, "Acquire the selected STL ports first")
+        if idle and (self.running or (self.driver == "live" and self.client.get_active_ports())):
+            raise HTTPException(409, "Stop traffic before changing port protocols")
 
-    def arp(self, ports):
+    def _stream_arp_context(self, ports, announce_streams=True):
+        """Gather per-port VLANs and bounded IPv4 GARP targets from active profile streams."""
+        vlans_by_port: dict[int, set[int]] = {p: set() for p in ports}
+        stream_ips: dict[int, list[tuple[str, int | None]]] = {p: [] for p in ports}
+        if self.profile and self.mode == "STL":
+            for entry in self.profile.entries():
+                if entry.port not in vlans_by_port or entry.ip_version != 4:
+                    continue
+                if entry.vlan is not None:
+                    vlans_by_port[entry.port].add(entry.vlan)
+                if announce_streams:
+                    pair = (entry.src_ip, entry.vlan)
+                    if pair not in stream_ips[entry.port] and len(stream_ips[entry.port]) < MAX_GARP_PER_PORT:
+                        stream_ips[entry.port].append(pair)
+        return vlans_by_port, stream_ips
+
+    def _send_garps(self, ports, stream_ips: dict[int, list[tuple[str, int | None]]]) -> int:
+        """Send bounded Gratuitous ARP announcements for port IP + enabled IPv4 stream source IPs."""
+        sent = 0
+        if self.driver == "live":
+            if not hasattr(self.client, "push_packets"):
+                return 0
+            from .protocols import send_garp
+            info = {p["index"]: p for p in self.client.get_port_info()}
+            for port in ports:
+                p = info.get(port, {})
+                mac = p.get("src_mac")
+                if p.get("layer_mode") != "IPv4" or not mac:
+                    continue
+                targets: list[tuple[str, int | None]] = []
+                base_ip = p.get("src_ipv4")
+                if base_ip:
+                    targets.append((base_ip, None))
+                for pair in stream_ips.get(port, []):
+                    if pair not in targets and len(targets) < MAX_GARP_PER_PORT:
+                        targets.append(pair)
+                for src_ip, vlan in targets:
+                    send_garp(self.client, port, mac, src_ip, vlan=vlan)
+                    sent += 1
+            return sent
+        # Demo accounting
+        for port in ports:
+            base_ip = "10.0.0.2" if port == 0 else "20.0.0.2"
+            targets = [(base_ip, None)]
+            for pair in stream_ips.get(port, []):
+                if pair not in targets and len(targets) < MAX_GARP_PER_PORT:
+                    targets.append(pair)
+            sent += len(targets)
+        return sent
+
+    def arp(self, ports, announce_streams=True):
         self.protocol_ports(ports)
-        if self.driver == 'live':
+        vlans_by_port, stream_ips = self._stream_arp_context(ports, announce_streams=announce_streams)
+        if self.driver == "live":
             from .traffic import resolve_gateways
-            resolve_gateways(self.client, ports)
-        self.event(f"{'Synthetic ' if self.driver == 'demo' else ''}ARP resolution completed on ports {ports}")
+            resolve_gateways(self.client, ports, vlans_by_port=vlans_by_port)
+        garp_count = self._send_garps(ports, stream_ips) if announce_streams else 0
+        vlan_count = sum(len(v) for v in vlans_by_port.values())
+        extra = []
+        if vlan_count:
+            extra.append(f"{vlan_count} VLAN(s)")
+        if garp_count:
+            extra.append(f"{garp_count} GARP announced")
+        suffix = f" ({', '.join(extra)})" if extra else ""
+        self.event(f"{'Synthetic ' if self.driver == 'demo' else ''}ARP resolution completed on ports {ports}{suffix}")
+
+    def schedule_arp(self, body: ArpSchedule):
+        self.protocol_ports(body.ports, idle=False)
+        info = {p["index"]: p for p in self.client.get_port_info()} if self.driver == "live" else {}
+        now_wall = time.time()
+        now_mono = time.monotonic()
+        active_ports = set(self.client.get_active_ports()) if self.driver == "live" else (set(self.profile.ports) if self.running and self.profile else set())
+        vlans_by_port, stream_ips = self._stream_arp_context(body.ports, announce_streams=body.announce_streams)
+        for port in body.ports:
+            p = info.get(port, {"layer_mode": "IPv4", "src_ipv4": "10.0.0.2" if port == 0 else "20.0.0.2",
+                                "src_mac": f"02:00:00:00:00:{port+1:02x}"})
+            if p.get("layer_mode") != "IPv4":
+                raise HTTPException(422, f"Port {port} requires configured IPv4 mode for ARP keepalive")
+            idle_port = port not in active_ports and not self.running
+            if self.driver == "live" and idle_port:
+                from .traffic import resolve_gateways
+                resolve_gateways(self.client, [port], vlans_by_port={port: vlans_by_port.get(port, set())})
+            garp_sent = self._send_garps([port], stream_ips) if body.announce_streams else 0
+            self.arp_schedules[port] = {
+                "port": port,
+                "source": p.get("src_ipv4") or "—",
+                "interval": body.interval,
+                "announce_streams": body.announce_streams,
+                "expires": now_wall + body.duration,
+                "next": now_mono + body.interval,
+                "next_send": now_wall + body.interval,
+                "cycles": 1,
+                "garps_sent": garp_sent,
+                "last_sent": now_wall,
+            }
+        self.event(f"Periodic ARP/GARP keepalive started on {body.ports} every {body.interval}s ({body.duration}s limit)")
+
+    def stop_arp(self, ports=None):
+        removed = []
+        for port in list(self.arp_schedules):
+            if ports is None or port in ports:
+                del self.arp_schedules[port]
+                removed.append(port)
+        if removed:
+            self.event(f"Periodic ARP/GARP keepalive stopped on ports {sorted(removed)}")
 
     def send_membership(self, row, leave=False):
-        if self.driver == 'live':
+        if self.driver == "live":
             from .protocols import send_membership
             send_membership(self.client, row, leave)
-        row['reports'] += 0 if leave else 1
-        row['last_sent'] = time.time()
+        row["reports"] += 0 if leave else 1
+        row["last_sent"] = time.time()
 
-    def join(self, body):
+    def join(self, body: Membership):
         self.protocol_ports(body.ports)
         if len(set(self.memberships) | {(p, body.group) for p in body.ports}) > 32:
-            raise HTTPException(422, 'Maximum 32 port/group memberships')
-        info = {p['index']: p for p in self.client.get_port_info()} if self.driver == 'live' else {}
+            raise HTTPException(422, "Maximum 32 port/group memberships")
+        info = {p["index"]: p for p in self.client.get_port_info()} if self.driver == "live" else {}
         rows = []
         for port in body.ports:
-            p = info.get(port, {'layer_mode': 'IPv4', 'src_ipv4': '10.0.0.2' if port == 0 else '20.0.0.2',
-                                'src_mac': f'02:00:00:00:00:{port+1:02x}', 'vlan': '-'})
-            if p.get('layer_mode') != 'IPv4' or p.get('vlan', '-') != '-':
-                raise HTTPException(422, 'IGMPv2 requires an untagged port with configured IPv4')
-            if not any(ipaddress.IPv4Address(p['src_ipv4']) in n for n in LAB_NETS):
-                raise HTTPException(422, 'IGMP source must be a configured lab IP')
-            rows.append({'port': port, 'group': body.group, 'source': p['src_ipv4'], 'mac': p['src_mac'],
-                         'interval': body.interval, 'expires': time.time() + body.duration,
-                         'next': time.monotonic() + 1, 'reports': 0, 'last_sent': None})
+            p = info.get(port, {"layer_mode": "IPv4", "src_ipv4": "10.0.0.2" if port == 0 else "20.0.0.2",
+                                "src_mac": f"02:00:00:00:00:{port+1:02x}", "vlan": "-"})
+            if p.get("layer_mode") != "IPv4" or (body.vlan is None and p.get("vlan", "-") != "-"):
+                raise HTTPException(422, "IGMPv2 requires an untagged port with configured IPv4")
+            if not any(ipaddress.IPv4Address(p["src_ipv4"]) in n for n in LAB_NETS):
+                raise HTTPException(422, "IGMP source must be a configured lab IP")
+            now_wall = time.time()
+            rows.append({
+                "port": port, "group": body.group, "source": p["src_ipv4"], "mac": p["src_mac"],
+                "vlan": body.vlan, "interval": body.interval, "expires": now_wall + body.duration,
+                "next": time.monotonic() + 1, "next_send": now_wall + 1,
+                "reports": 0, "last_sent": None,
+            })
         for row in rows:
             self.send_membership(row)
-            self.memberships[row['port'], row['group']] = row
-        self.event(f"IGMPv2 unsolicited reports started for {body.group} on {body.ports}; {body.duration}s limit")
+            self.memberships[row["port"], row["group"]] = row
+        vlan_note = f" (VLAN {body.vlan})" if body.vlan else ""
+        self.event(f"IGMPv2 unsolicited reports started for {body.group}{vlan_note} on {body.ports}; every {body.interval}s, {body.duration}s limit")
 
     def leave_memberships(self, ports=None, group=None):
         for key, row in list(self.memberships.items()):
-            if (ports is None or row['port'] in ports) and (group is None or row['group'] == group):
+            if (ports is None or row["port"] in ports) and (group is None or row["group"] == group):
                 try:
                     self.send_membership(row, leave=True)
                 except Exception as exc:
-                    self.event(f"IGMP leave failed on P{row['port']}: {exc}", 'error')
+                    self.event(f"IGMP leave failed on P{row['port']}: {exc}", "error")
                 finally:
                     del self.memberships[key]
 
     def protocol_tick(self):
-        if not self.memberships:
+        if not self.memberships and not self.arp_schedules:
             return
-        if self.driver == 'live':
+        if self.driver == "live":
             self.owned = self.client.get_acquired_ports()
+        now_wall = time.time()
+        now_mono = time.monotonic()
+
         for key, row in list(self.memberships.items()):
-            if row['port'] not in self.owned:
+            if row["port"] not in self.owned:
                 del self.memberships[key]
-                self.event(f"IGMP reporting stopped: port {row['port']} ownership lost", 'warning')
+                self.event(f"IGMP reporting stopped: port {row['port']} ownership lost", "warning")
                 continue
-            if time.time() >= row['expires']:
-                self.leave_memberships([row['port']], row['group'])
+            if now_wall >= row["expires"]:
+                self.leave_memberships([row["port"]], row["group"])
                 self.event(f"IGMPv2 session expired: P{row['port']} {row['group']}")
-            elif time.monotonic() >= row['next']:
+            elif now_mono >= row["next"]:
                 try:
                     self.send_membership(row)
-                    row['next'] = time.monotonic() + row['interval']
+                    row["next"] = now_mono + row["interval"]
+                    row["next_send"] = now_wall + row["interval"]
                 except Exception as exc:
                     del self.memberships[key]
-                    self.event(f"IGMP reporting stopped on P{row['port']}: {exc}", 'error')
+                    self.event(f"IGMP reporting stopped on P{row['port']}: {exc}", "error")
+
+        active_ports = set(self.client.get_active_ports()) if (self.driver == "live" and self.arp_schedules) else set()
+        for port, row in list(self.arp_schedules.items()):
+            if port not in self.owned:
+                del self.arp_schedules[port]
+                self.event(f"Periodic ARP stopped: port {port} ownership lost", "warning")
+                continue
+            if now_wall >= row["expires"]:
+                del self.arp_schedules[port]
+                self.event(f"Periodic ARP/GARP session expired on P{port}")
+            elif now_mono >= row["next"]:
+                try:
+                    vlans_by_port, stream_ips = self._stream_arp_context([port], announce_streams=row["announce_streams"])
+                    if self.driver == "live" and not self.running and port not in active_ports:
+                        from .traffic import resolve_gateways
+                        resolve_gateways(self.client, [port], vlans_by_port=vlans_by_port)
+                    garp_sent = self._send_garps([port], stream_ips) if row["announce_streams"] else 0
+                    row["cycles"] += 1
+                    row["garps_sent"] += garp_sent
+                    row["last_sent"] = now_wall
+                    row["next"] = now_mono + row["interval"]
+                    row["next_send"] = now_wall + row["interval"]
+                except Exception as exc:
+                    del self.arp_schedules[port]
+                    self.event(f"Periodic ARP stopped on P{port}: {exc}", "error")
 
     def apply(self, profile: Profile):
         from .traffic import compile_stl, compile_astf, stream_id, port_pg_ids
@@ -357,18 +596,34 @@ class Bench:
         if self.mode == "ASTF":
             if any((port ^ 1) not in targets for port in targets):
                 raise HTTPException(422, "ASTF requires complete even/odd client/server port pairs")
-            if any(e.protocol != "TCP" or e.vlan is not None for e in entries):
-                raise HTTPException(422, "ASTF templates must be untagged TCP")
+            if any(e.ip_version != 4 or e.protocol != "TCP" or e.vlan is not None or e.tx_mode != "continuous" for e in entries):
+                raise HTTPException(422, "ASTF templates must be untagged IPv4 TCP in continuous mode")
             if len({e.dst_port for e in entries}) != len(entries):
                 raise HTTPException(422, "ASTF templates need unique destination ports for server association")
             if sum(e.cps for e in entries) > 10000:
                 raise HTTPException(422, "Combined ASTF rate exceeds 10,000 CPS")
         else:
+            limits = rate_limits()
+            speeds = {p["id"]: (p.get("speed") or 10) for p in self.ports()}
             for port in targets:
-                budget = sum(e.rate / {"pps": 100000, "mbps": 100, "percent": 1}[e.unit]
-                             for e in entries if e.port == port)
-                if budget > 1.00000001:
-                    raise HTTPException(422, f"Combined rate on port {port} exceeds the initial per-port budget")
+                port_speed_gbps = float(speeds.get(port, 10) or 10)
+                port_entries = [e for e in entries if e.port == port]
+                combined_pct = 0.0
+                for e in port_entries:
+                    if e.unit == "percent":
+                        combined_pct += e.rate
+                    elif e.unit == "mbps":
+                        combined_pct += (e.rate / (port_speed_gbps * 1000.0)) * 100.0
+                    else:
+                        combined_pct += (e.rate * (e.frame_size + 20) * 8.0 / (port_speed_gbps * 1e9)) * 100.0
+                if combined_pct > limits["percent"] + 1e-4:
+                    raise HTTPException(
+                        422,
+                        f"Combined L1 rate on port {port} is {combined_pct:.1f}% of {port_speed_gbps:g}G (limit {limits['percent']:g}%)",
+                    )
+                unit_budget = sum(e.rate / limits[e.unit] for e in port_entries)
+                if unit_budget > 1.000001:
+                    raise HTTPException(422, f"Combined rate on port {port} exceeds the configured per-port budget")
         links = {p["id"]: p["link"] for p in self.ports()}
         if any(not links.get(i) for i in targets):
             raise HTTPException(409, "A selected port has no link")
@@ -440,8 +695,11 @@ class Bench:
                 raise HTTPException(409, "Selected engine/ports already have active traffic")
             if self.mode == "STL":
                 from .traffic import resolve_gateways
-                resolve_gateways(self.client, self.profile.ports)
-                self.event("Gateway ARP preflight completed on configured IPv4 ports")
+                vlans_by_port, stream_ips = self._stream_arp_context(self.profile.ports, announce_streams=True)
+                resolve_gateways(self.client, self.profile.ports, vlans_by_port=vlans_by_port)
+                garps = self._send_garps(self.profile.ports, stream_ips)
+                garp_note = f" + {garps} GARP announced" if garps else ""
+                self.event(f"Gateway ARP preflight completed on configured IPv4 ports{garp_note}")
                 self.client.start(ports=self.profile.ports, mult="1", duration=-1 if self.profile.continuous else self.profile.duration, force=False)
             else:
                 self.client.start(mult=1, duration=-1 if self.profile.continuous else self.profile.duration,
@@ -449,8 +707,9 @@ class Bench:
                                   e_duration=5, t_duration=5)
         self.running = True
         self.started = self.previous_tick = time.monotonic()
+        self.demo_counts = {}
         self.last_result = "Running"
-        self.event('Started continuous run; Stop ends traffic' if self.profile.continuous else f"Started bounded {self.profile.duration}s run", "run")
+        self.event("Started continuous run; Stop ends traffic" if self.profile.continuous else f"Started bounded {self.profile.duration}s run", "run")
 
     def stop(self):
         self.require(True)
@@ -467,15 +726,16 @@ class Bench:
         base = {"connected": self.connected, "driver": self.driver, "mode": self.mode,
                 "live_enabled": LIVE_ENABLED, "engine": "Synthetic demo" if self.driver == "demo" else f"TRex · {SERVER}",
                 "events": self.events, "owned": self.owned, "profile": self.profile.model_dump() if self.profile else None,
-                "version": self.version, "limits": {"pps": 100000, "mbps": 100, "percent": 1, "duration": 300},
+                "version": self.version, "limits": rate_limits(),
                 "sample_time": time.time(), "last_result": self.last_result,
-                "memberships": list(self.memberships.values())}
+                "memberships": [{k: v for k, v in m.items() if k != "next"} for m in self.memberships.values()],
+                "arp_schedules": [{k: v for k, v in a.items() if k != "next"} for a in self.arp_schedules.values()]}
         if not self.connected:
             return base | {"ports": [], "running": False, "metrics": None, "history": self.history, "raw": None, "port_stats": [], "stream_stats": []}
         now = time.monotonic()
         elapsed = max(0, now - self.started) if self.started else 0
         ports = self.ports()
-        from .traffic import port_counter, stl_counter, value
+        from .traffic import port_counter, stl_counter
         stream_stats = []
         if self.driver == "demo":
             p = self.profile
@@ -487,13 +747,26 @@ class Bench:
             entries = p.entries() if p else []
             if self.mode == "ASTF" and p and not p.streams:
                 entries = entries[:1]
+            all_finite = bool(entries) and self.mode == "STL" and all(e.tx_mode != "continuous" for e in entries)
+            all_bursts_done = all_finite
+            eff_elapsed = elapsed if (not p or p.continuous) else min(elapsed, p.duration)
             for entry, row in zip(entries, self.stream_map):
                 pps = entry.rate if entry.unit == "pps" else entry.rate * (1e6 if entry.unit == "mbps" else 1e8) / ((entry.frame_size + 20) * 8)
                 if self.mode == "ASTF":
                     pps = entry.cps * max(1, math.ceil(entry.response_bytes / 1400)) * 2
-                self.demo_counts[entry.id] = self.demo_counts.get(entry.id, 0) + pps * seconds
-                current = pps * (1 + .015 * math.sin(elapsed * 2 + entry.id)) if self.running else 0
-                count = int(self.demo_counts[entry.id])
+                if self.mode == "STL" and entry.tx_mode != "continuous":
+                    if self.running or self.started > 0:
+                        cum, cur_rate, done = _demo_burst_state(entry, pps, eff_elapsed)
+                        self.demo_counts[entry.id] = max(self.demo_counts.get(entry.id, 0.0), cum)
+                        current = cur_rate * (1 + .015 * math.sin(elapsed * 2 + entry.id)) if self.running else 0
+                        all_bursts_done = all_bursts_done and done
+                    else:
+                        current = 0
+                        all_bursts_done = False
+                else:
+                    self.demo_counts[entry.id] = self.demo_counts.get(entry.id, 0.0) + pps * seconds
+                    current = pps * (1 + .015 * math.sin(elapsed * 2 + entry.id)) if self.running else 0
+                count = int(self.demo_counts.get(entry.id, 0.0))
                 stream_stats.append(row | {"available": True, "tx_pps": current, "rx_pps": current * .999,
                     "tx_bps": current * (entry.frame_size + 20) * 8, "rx_bps": current * (entry.frame_size + 20) * 8 * .999,
                     "tx_packets": count, "rx_packets": int(count * .999),
@@ -501,11 +774,20 @@ class Bench:
                     "jitter_us": .6 if count > 0 and row["latency"] else None,
                     "active_flows": min(entry.flows, entry.cps * 2) if self.running and self.mode == "ASTF" else 0,
                     "latency_errors": {}, "raw": {"source": "synthetic"}})
+            if self.running and all_bursts_done:
+                self.running = False
+                self.last_result = "Completed finite burst · synthetic result"
+                self.event("Finite burst demo run completed", "success")
+                for row in stream_stats:
+                    row["tx_pps"] = 0
+                    row["rx_pps"] = 0
+                    row["tx_bps"] = 0
+                    row["rx_bps"] = 0
             metrics = {key: sum(row[key] for row in stream_stats) for key in
                        ("tx_pps", "rx_pps", "tx_bps", "rx_bps", "tx_packets", "rx_packets", "active_flows")}
             lat = [row["latency_us"] for row in stream_stats if row["latency_us"] is not None]
-            metrics.update(cpu=3.4 + metrics["tx_pps"] / 100000 * 4,
-                           latency_us=sum(lat)/len(lat) if lat else None)
+            metrics.update(cpu=min(95.0, 3.4 + (metrics["tx_bps"] / 2e10) * 62.0),
+                           latency_us=sum(lat) / len(lat) if lat else None)
             raw = {"source": "Synthetic demo — not hardware measurements"}
             port_stats = []
             for port in ports:
@@ -524,15 +806,15 @@ class Bench:
             metrics = {"tx_pps": total.get("tx_pps", 0), "rx_pps": total.get("rx_pps", 0),
                        "tx_bps": total.get("tx_bps_L1", total.get("tx_bps", 0)), "rx_bps": total.get("rx_bps_L1", total.get("rx_bps", 0)),
                        "tx_packets": total.get("opackets", 0), "rx_packets": total.get("ipackets", 0),
-                       "cpu": glob.get("cpu_util", 0), "latency_us": sum(averages)/len(averages) if averages else None,
+                       "cpu": glob.get("cpu_util", 0), "latency_us": sum(averages) / len(averages) if averages else None,
                        "active_flows": raw.get("traffic", {}).get("client", {}).get("m_active_flows", 0)}
             port_stats = [port_counter(port, raw) for port in ports]
             if self.mode == "STL":
                 pgids = [row["pg_id"] for row in self.stream_map]
                 pg = self.client.get_pgid_stats(pgids) if pgids else {}
                 stream_stats = [stl_counter(row, pg) for row in self.stream_map]
-                measured = [row['latency_us'] for row in stream_stats if row['latency_us'] is not None]
-                metrics['latency_us'] = sum(measured) / len(measured) if measured else None
+                measured = [row["latency_us"] for row in stream_stats if row["latency_us"] is not None]
+                metrics["latency_us"] = sum(measured) / len(measured) if measured else None
                 raw["workbench_pg_stats"] = pg
             elif self.stream_map:
                 groups = self.client.get_traffic_tg_stats([r["tg_name"] for r in self.stream_map], skip_zero=False)
@@ -566,6 +848,7 @@ bench = Bench()
 @asynccontextmanager
 async def lifespan(app):
     stop_protocols = threading.Event()
+
     def protocol_loop():
         while not stop_protocols.wait(0.5):
             with bench.lock:
@@ -573,7 +856,9 @@ async def lifespan(app):
                     bench.protocol_tick()
                 except Exception as exc:
                     bench.memberships.clear()
-                    bench.event(f"Port protocol worker stopped reporting: {exc}", 'error')
+                    bench.arp_schedules.clear()
+                    bench.event(f"Port protocol worker stopped reporting: {exc}", "error")
+
     worker = threading.Thread(target=protocol_loop, daemon=True)
     worker.start()
     yield
@@ -639,22 +924,32 @@ def release():
     return operation(bench.release)
 
 
-@app.post('/api/arp')
-def arp(body: Ports):
-    return operation(lambda: bench.arp(body.ports))
+@app.post("/api/arp")
+def arp(body: ArpRequest):
+    return operation(lambda: bench.arp(body.ports, announce_streams=body.announce_streams))
 
 
-@app.post('/api/igmp/join')
+@app.post("/api/arp/schedule")
+def arp_schedule(body: ArpSchedule):
+    return operation(lambda: bench.schedule_arp(body))
+
+
+@app.post("/api/arp/stop")
+def arp_stop(body: OptionalPorts = OptionalPorts()):
+    return operation(lambda: bench.stop_arp(body.ports))
+
+
+@app.post("/api/igmp/join")
 def igmp_join(body: Membership):
     return operation(lambda: bench.join(body))
 
 
-@app.post('/api/igmp/leave')
+@app.post("/api/igmp/leave")
 def igmp_leave(body: Membership):
     def leave():
         bench.protocol_ports(body.ports)
         bench.leave_memberships(body.ports, body.group)
-        bench.event(f'IGMPv2 reporting stopped for {body.group} on {body.ports}')
+        bench.event(f"IGMPv2 reporting stopped for {body.group} on {body.ports}")
     return operation(leave)
 
 

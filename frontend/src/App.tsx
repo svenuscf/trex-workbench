@@ -3,7 +3,6 @@ import { AlertCircle, RefreshCw, WifiOff, X } from 'lucide-react';
 import type {
   Driver,
   Mode,
-  Packet,
   Profile,
   ProfileDraft,
   Section,
@@ -15,9 +14,11 @@ import {
   DEFAULT_PACKET,
   INITIAL_SNAPSHOT,
   downloadJson,
+  normalizeStream,
   request,
   seedStreams,
 } from './api';
+import { instantiatePreset, type TrafficPreset } from './presets';
 import { validateProfile } from './validation';
 import Sidebar from './components/Sidebar';
 import TopBar from './components/TopBar';
@@ -90,7 +91,9 @@ export default function App() {
       setMode(s.mode);
       setDriver(s.driver);
       if (s.profile) {
-        const streams = s.profile.streams?.length ? s.profile.streams : seedStreams(s.mode);
+        const streams = s.profile.streams?.length
+          ? s.profile.streams.map((st, idx) => normalizeStream(st, st.id ?? idx + 1, st.port ?? 0))
+          : seedStreams(s.mode);
         setDraft({
           duration: s.profile.duration ?? DEFAULT_PACKET.duration,
           continuous: Boolean(s.profile.continuous),
@@ -148,7 +151,7 @@ export default function App() {
     };
   }, [hydrateFromSnapshot]);
 
-  const limits = state.limits ?? { pps: 100000, mbps: 100, percent: 1, duration: 300 };
+  const limits = state.limits ?? { pps: 14880952, mbps: 10000, percent: 100, duration: 300 };
   const writeable = state.connected && (state.driver === 'demo' || state.live_enabled);
   const owned = selected.length > 0 && selected.every((p) => state.owned.includes(p));
   const frozen = initializing || state.running || Boolean(busy);
@@ -238,8 +241,12 @@ export default function App() {
   }
 
   function handleSelectRow(entry: Stream) {
-    setEditorOpen((wasOpen) => (entry.id === activeId ? !wasOpen : true));
-    setActiveId(entry.id);
+    if (entry.id === activeId && editorOpen) {
+      setEditorOpen(false);
+    } else {
+      setActiveId(entry.id);
+      setEditorOpen(true);
+    }
   }
 
   function handleToggleEnable(id: number) {
@@ -255,18 +262,38 @@ export default function App() {
     const id = Math.max(0, ...existing.map((s) => s.id)) + 1;
     const base = seedStreams(mode)[0];
     const defaultPort = selected[0] ?? state.ports.find((p) => p.link)?.id ?? 0;
-    const entry: Stream = {
-      ...base,
+    const entry = normalizeStream(
+      {
+        ...base,
+        id,
+        port: defaultPort,
+        pg_id: Math.max(1000, ...existing.map((s) => s.pg_id)) + 1,
+        name: `${mode === 'STL' ? 'Stream' : 'Application'} ${id}`,
+        dst_port:
+          mode === 'ASTF' ? Math.max(79, ...existing.map((s) => s.dst_port)) + 1 : base.dst_port,
+      },
       id,
-      port: defaultPort,
-      pg_id: Math.max(1000, ...existing.map((s) => s.pg_id)) + 1,
-      name: `${mode === 'STL' ? 'Stream' : 'Application'} ${id}`,
-      dst_port:
-        mode === 'ASTF' ? Math.max(79, ...existing.map((s) => s.dst_port)) + 1 : base.dst_port,
-    };
+      defaultPort,
+    );
     setDraft((prev) => ({ ...prev, streams: [...prev.streams, entry] }));
     setActiveId(id);
     setEditorOpen(true);
+    markDraft();
+  }
+
+  function handleApplyPreset(preset: TrafficPreset, replace: boolean) {
+    const portsForPreset =
+      selected.length > 0 ? selected : state.ports.filter((p) => p.link).map((p) => p.id);
+    const nextStreams = instantiatePreset(preset, draft.streams, portsForPreset, replace).slice(
+      0,
+      64,
+    );
+    const focusStream = replace ? nextStreams[0] : nextStreams[nextStreams.length - 1];
+    setDraft((prev) => ({ ...prev, streams: nextStreams }));
+    if (focusStream) {
+      setActiveId(focusStream.id);
+      setEditorOpen(true);
+    }
     markDraft();
   }
 
@@ -275,14 +302,18 @@ export default function App() {
     const id = Math.max(0, ...existing.map((s) => s.id)) + 1;
     const source =
       existing.find((s) => s.id === (sourceId ?? activeId)) ?? existing[0] ?? seedStreams(mode)[0];
-    const entry: Stream = {
-      ...source,
+    const entry = normalizeStream(
+      {
+        ...source,
+        id,
+        pg_id: Math.max(1000, ...existing.map((s) => s.pg_id)) + 1,
+        name: `${source.name} (copy)`,
+        dst_port:
+          mode === 'ASTF' ? Math.max(79, ...existing.map((s) => s.dst_port)) + 1 : source.dst_port,
+      },
       id,
-      pg_id: Math.max(1000, ...existing.map((s) => s.pg_id)) + 1,
-      name: `${source.name} (copy)`,
-      dst_port:
-        mode === 'ASTF' ? Math.max(79, ...existing.map((s) => s.dst_port)) + 1 : source.dst_port,
-    };
+      source.port,
+    );
     setDraft((prev) => ({ ...prev, streams: [...prev.streams, entry] }));
     setActiveId(id);
     setEditorOpen(true);
@@ -295,15 +326,14 @@ export default function App() {
     setDraft((prev) => ({ ...prev, streams: next }));
     if (activeId === id) {
       setActiveId(next[0]?.id ?? 0);
-      setEditorOpen(false);
     }
     markDraft();
   }
 
-  function handleUpdateStream<K extends keyof Stream>(id: number, key: K, value: Stream[K]) {
+  function handleUpdateStream(id: number, patch: Partial<Stream>) {
     setDraft((prev) => ({
       ...prev,
-      streams: prev.streams.map((s) => (s.id === id ? { ...s, [key]: value } : s)),
+      streams: prev.streams.map((s) => (s.id === id ? { ...s, ...patch } : s)),
     }));
     markDraft();
   }
@@ -350,31 +380,22 @@ export default function App() {
       try {
         const doc = JSON.parse(text);
         const candidate = doc.profile ?? doc;
-        for (const key of Object.keys(DEFAULT_PACKET) as (keyof Packet)[]) {
-          if (key === 'ports' || key === 'vlan') continue;
-          if (typeof candidate[key] !== typeof DEFAULT_PACKET[key]) {
-            throw new Error(`Invalid ${key}`);
-          }
-        }
         if (
           !Array.isArray(candidate.ports) ||
           candidate.ports.some((v: unknown) => !Number.isInteger(v))
         ) {
           throw new Error('Invalid ports');
         }
-        const streams: Stream[] = candidate.streams?.length
+        const rawStreams: Partial<Stream>[] = candidate.streams?.length
           ? candidate.streams
-          : [
-              {
-                ...candidate,
-                id: 1,
-                pg_id: 1001,
-                port: candidate.ports[0] ?? 0,
-                enabled: true,
-              },
-            ];
+          : [{ ...candidate, id: 1, pg_id: 1001, port: candidate.ports[0] ?? 0, enabled: true }];
+        if (rawStreams.length > 64) {
+          throw new Error('Maximum 64 streams per profile');
+        }
+        const streams = rawStreams.map((s, idx) =>
+          normalizeStream(s, s.id ?? idx + 1, s.port ?? candidate.ports[0] ?? 0),
+        );
         if (
-          streams.length > 64 ||
           streams.some(
             (s) =>
               !Number.isInteger(s.id) ||
@@ -382,7 +403,7 @@ export default function App() {
               !Number.isInteger(s.port),
           )
         ) {
-          throw new Error('Invalid stream list');
+          throw new Error('Invalid stream IDs');
         }
         setDraft({
           duration: candidate.duration ?? DEFAULT_PACKET.duration,
@@ -465,11 +486,7 @@ export default function App() {
                 <strong>Backend unreachable</strong>
                 <span>{connError}</span>
               </div>
-              <button
-                type="button"
-                className="button tiny"
-                onClick={() => void pollState()}
-              >
+              <button type="button" className="button tiny" onClick={() => void pollState()}>
                 <RefreshCw size={12} aria-hidden="true" />
                 <span>Retry</span>
               </button>
@@ -518,12 +535,20 @@ export default function App() {
 
           {(section === 'workspace' || section === 'system') && mode === 'STL' && (
             <Protocols
-              disabled={!writeable || frozen || !owned}
+              disabled={!writeable || Boolean(busy) || initializing || !owned}
               live={state.driver === 'live'}
+              running={state.running}
               selectedPorts={selected}
               memberships={state.memberships ?? []}
+              arpSchedules={state.arp_schedules ?? []}
               busy={busy}
-              onResolveArp={() => act('arp', { ports: selected }, 'arp')}
+              onResolveArp={(announceStreams) =>
+                act('arp', { ports: selected, announce_streams: announceStreams }, 'arp')
+              }
+              onStartPeriodicArp={(body) =>
+                act('arp/schedule', { ...body, ports: selected }, 'arp/schedule')
+              }
+              onStopPeriodicArp={(ports) => act('arp/stop', ports ? { ports } : {}, 'arp/stop')}
               onJoinIgmp={(body) => act('igmp/join', { ...body, ports: selected }, 'igmp/join')}
               onLeaveIgmp={({ group, ports }) =>
                 act('igmp/leave', { group, ports: ports ?? selected }, 'igmp/leave')
@@ -548,8 +573,10 @@ export default function App() {
                 busy={busy}
                 issues={validationIssues}
                 onSelectRow={handleSelectRow}
+                onCloseEditor={() => setEditorOpen(false)}
                 onToggleEnable={handleToggleEnable}
                 onAdd={handleAddStream}
+                onApplyPreset={handleApplyPreset}
                 onDuplicate={handleDuplicateStream}
                 onRemove={handleRemoveStream}
                 onUpdateStream={handleUpdateStream}
@@ -629,7 +656,7 @@ export default function App() {
                 ? `${state.mode} · ${state.driver === 'demo' ? 'Synthetic demo source' : 'Live TRex SDK'}`
                 : 'No engine connected'}
             </span>
-            <span>TRex Workbench 0.2 · Single-operator instrument workspace</span>
+            <span>TRex Workbench 0.3 · Single-operator instrument workspace</span>
           </footer>
         </main>
       </div>
