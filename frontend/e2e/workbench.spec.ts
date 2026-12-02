@@ -180,6 +180,19 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
 
     await page.locator('.status-strip').getByRole('button', { name: /Stop run/i }).click();
     await expect(page.getByText(/Stopped by operator/i)).toBeVisible();
+
+    // Throughput chart view modes (Overlay / Mirror / Split) and Tx/Rx legend toggle
+    const chartPanel = page.locator('.chart-panel');
+    await chartPanel.getByRole('button', { name: 'Mirror', exact: true }).click();
+    await expect(chartPanel.getByRole('button', { name: 'Mirror', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await chartPanel.getByRole('button', { name: 'Split', exact: true }).click();
+    await expect(chartPanel.getByRole('button', { name: 'Split', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await chartPanel.getByRole('button', { name: 'Overlay', exact: true }).click();
+    const txToggle = chartPanel.locator('.legend-btn.tx');
+    await txToggle.click();
+    await expect(txToggle).toHaveAttribute('aria-pressed', 'false');
+    await txToggle.click();
+    await expect(txToggle).toHaveAttribute('aria-pressed', 'true');
   });
 
   test('port protocols: Resolve ARP, periodic ARP/GARP keepalive, IGMPv2 Join and per-row Leave', async ({

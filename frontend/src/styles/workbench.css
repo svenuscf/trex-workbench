@@ -614,21 +614,30 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 
 /* Throughput chart */
 .chart-panel { display: flex; flex-direction: column; }
-.chart-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.legend { display: flex; align-items: center; gap: 12px; font-size: 11px; font-family: var(--font-mono); }
-.legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.chart-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.legend { display: flex; align-items: center; gap: 6px; font-size: 11px; font-family: var(--font-mono); }
+.legend-btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 1px solid var(--line); background: var(--inset); border-radius: 4px;
+  padding: 3px 7px; font-size: 11px; font-family: var(--font-mono);
+}
+.legend-btn:hover { border-color: var(--line-strong); background: var(--raised); }
+.legend-btn.off { opacity: 0.4; text-decoration: line-through; }
 .legend-line { width: 14px; height: 2px; display: inline-block; }
 .legend-line.solid { background: var(--tx); }
 .legend-line.dashed { border-top: 2px dashed var(--rx); }
+.chart-mode-seg button { padding: 3px 8px; font-size: 11px; }
 
 .chart-body { padding: 10px 14px 8px; flex: 1; display: flex; flex-direction: column; justify-content: center; }
 .chart-canvas { position: relative; }
 .chart-canvas svg { width: 100%; height: auto; display: block; cursor: crosshair; }
 .axis { fill: var(--subtle); font-size: 10px; font-family: var(--font-mono); }
+.axis-tx { fill: var(--tx); font-weight: 700; }
+.axis-rx { fill: var(--rx); font-weight: 700; }
 .chart-tooltip {
-  position: absolute; top: 8px; right: 12px; pointer-events: none;
+  position: absolute; top: 0; right: 10px; pointer-events: none;
   background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius-sm);
-  padding: 5px 9px; box-shadow: var(--shadow-sm);
+  padding: 4px 9px; box-shadow: var(--shadow-sm);
   display: flex; align-items: center; gap: 10px; font-size: 11px;
 }
 .chart-empty {
