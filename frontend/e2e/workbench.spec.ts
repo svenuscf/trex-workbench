@@ -252,6 +252,44 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
   });
 
+  test('engine mode mismatch preserves STL workspace and offers 1-click Demo preview recovery', async ({
+    page,
+  }) => {
+    // Add a 3rd STL stream so we can verify it is NOT wiped on a failed ASTF mode switch
+    await page.getByRole('button', { name: /Add stream/i }).click();
+    await expect(page.locator('tbody tr.traffic-row')).toHaveCount(3);
+
+    // Intercept the first ASTF connect to simulate a live STL-only TRex engine mismatch
+    let intercepted = false;
+    await page.route('**/api/connect', async (route) => {
+      const body = route.request().postDataJSON() as { mode?: string };
+      if (!intercepted && body?.mode === 'ASTF') {
+        intercepted = true;
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            detail:
+              'Engine mode mismatch: live TRex server is running in STL mode, not ASTF. Restart TRex on the host with -i --astf for live ASTF, or switch to Demo engine to preview ASTF.',
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.locator('.sidebar').getByRole('button', { name: /Stateful/i }).click();
+    await expect(page.getByText('Engine mode mismatch').first()).toBeVisible();
+    // Workspace stayed in STL with all 3 streams preserved
+    await expect(page.locator('.crumb-root')).toHaveText('STL');
+    await expect(page.locator('tbody tr.traffic-row')).toHaveCount(3);
+
+    // Clicking "Preview ASTF in Demo" cleanly switches to Demo ASTF
+    await page.getByRole('button', { name: /Preview ASTF in Demo/i }).click();
+    await expect(page.locator('.crumb-root')).toHaveText('ASTF');
+    await expect(page.getByText('Application templates')).toBeVisible();
+  });
+
   test('theme persistence and state hydration across page reload', async ({ page }) => {
     await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
     await page.locator('.status-strip').getByRole('button', { name: /Compile \(2\)/i }).click();

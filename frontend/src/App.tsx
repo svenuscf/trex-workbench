@@ -70,6 +70,7 @@ export default function App() {
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
   const [busy, setBusy] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
+  const [mismatchTarget, setMismatchTarget] = useState<Mode | null>(null);
   const [connError, setConnError] = useState<string>('');
   const [initializing, setInitializing] = useState<boolean>(true);
   const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
@@ -189,41 +190,75 @@ export default function App() {
   async function act(path: string, body: unknown = {}, label = path): Promise<Snapshot | undefined> {
     setBusy(label);
     setActionError('');
+    setMismatchTarget(null);
     try {
       const result = await request<Snapshot>(path, body);
       setState(result);
       setConnError('');
       return result;
     } catch (e) {
-      setActionError((e as Error).message);
+      const msg = (e as Error).message;
+      setActionError(msg);
       return undefined;
     } finally {
       setBusy('');
     }
   }
 
-  async function handleConnect(nextMode: Mode = mode) {
-    const result = await act('connect', { driver, mode: nextMode }, 'connect');
+  async function handleConnect(nextMode: Mode = mode, nextDriver: Driver = driver) {
+    const result = await act('connect', { driver: nextDriver, mode: nextMode }, 'connect');
     if (result) {
+      setDriver(nextDriver);
       setMode(nextMode);
       setDirty(true);
       setArmed(false);
       const linked = result.ports.filter((p) => p.link).map((p) => p.id);
       if (linked.length > 0) setSelected(linked);
+      return result;
     }
+    return undefined;
   }
 
   async function handleChangeMode(next: Mode) {
     if (frozen || next === mode) return;
-    setMode(next);
+    if (state.connected) {
+      const result = await handleConnect(next, driver);
+      if (!result) {
+        setMismatchTarget(next);
+        return;
+      }
+    } else {
+      setMode(next);
+    }
     const nextDraft = makeInitialDraft(next);
     setDraft(nextDraft);
     setActiveId(nextDraft.streams[0]?.id ?? 1);
     setEditorOpen(true);
     setDirty(true);
     setArmed(false);
-    if (state.connected) {
-      await handleConnect(next);
+  }
+
+  async function handlePreviewModeInDemo(targetMode: Mode) {
+    const result = await handleConnect(targetMode, 'demo');
+    if (result) {
+      const nextDraft = makeInitialDraft(targetMode);
+      setDraft(nextDraft);
+      setActiveId(nextDraft.streams[0]?.id ?? 1);
+      setEditorOpen(true);
+      setDirty(true);
+      setArmed(false);
+    }
+  }
+
+  async function handleConnectLiveMode(targetMode: Mode) {
+    const result = await handleConnect(targetMode, 'live');
+    if (result) {
+      const nextDraft = makeInitialDraft(targetMode);
+      setDraft(nextDraft);
+      setActiveId(nextDraft.streams[0]?.id ?? 1);
+      setEditorOpen(true);
+      setDirty(true);
+      setArmed(false);
     }
   }
 
@@ -498,23 +533,61 @@ export default function App() {
             </div>
           )}
 
-          {actionError && (
-            <div className="alert-banner alert-error" role="alert">
-              <AlertCircle size={15} aria-hidden="true" />
-              <div className="alert-copy">
-                <strong>Action unavailable</strong>
-                <span>{actionError}</span>
+          {actionError && (() => {
+            const isMismatch =
+              /mode mismatch|RPC configuration mismatch/i.test(actionError);
+            const serverMode: Mode | null = /running in STL|configuration:\s*'STL'/i.test(
+              actionError,
+            )
+              ? 'STL'
+              : /running in ASTF|configuration:\s*'ASTF'/i.test(actionError)
+                ? 'ASTF'
+                : null;
+            const requestedMode: Mode =
+              mismatchTarget ?? (serverMode === 'STL' ? 'ASTF' : serverMode === 'ASTF' ? 'STL' : mode);
+            return (
+              <div className="alert-banner alert-error" role="alert">
+                <AlertCircle size={15} aria-hidden="true" />
+                <div className="alert-copy">
+                  <strong>{isMismatch ? 'Engine mode mismatch' : 'Action unavailable'}</strong>
+                  <span>{actionError}</span>
+                </div>
+                {isMismatch && (
+                  <div className="button-group">
+                    {serverMode && (!state.connected || state.mode !== serverMode) && (
+                      <button
+                        type="button"
+                        className="button tiny primary"
+                        disabled={Boolean(busy)}
+                        onClick={() => void handleConnectLiveMode(serverMode)}
+                      >
+                        Connect live {serverMode}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="button tiny"
+                      disabled={Boolean(busy)}
+                      onClick={() => void handlePreviewModeInDemo(requestedMode)}
+                    >
+                      Preview {requestedMode} in Demo
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className="icon-button tiny"
+                  aria-label="Dismiss error"
+                  onClick={() => {
+                    setActionError('');
+                    setMismatchTarget(null);
+                  }}
+                >
+                  <X size={14} aria-hidden="true" />
+                </button>
               </div>
-              <button
-                type="button"
-                className="icon-button tiny"
-                aria-label="Dismiss error"
-                onClick={() => setActionError('')}
-              >
-                <X size={14} aria-hidden="true" />
-              </button>
-            </div>
-          )}
+            );
+          })()}
 
           {(section === 'workspace' || section === 'system') && (
             <PortGrid

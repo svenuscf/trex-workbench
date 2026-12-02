@@ -478,3 +478,40 @@ def test_periodic_arp_schedule_and_vlan_resolve(client):
     stopped = client.post('/api/stop', json={}).json()
     assert stopped['arp_schedules'] == []
 
+
+def test_live_mode_mismatch_preserves_existing_session(client, monkeypatch, tmp_path):
+    import sys, types
+    monkeypatch.setattr(api, 'SDK', tmp_path)
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+
+    class LiveSTL:
+        def get_port_info(self): return [{'index': 0, 'link': 'UP'}]
+        def get_acquired_ports(self): return [0]
+        def get_active_ports(self): return []
+        def get_stats(self, ports): return {}
+        def get_pgid_stats(self, ids): return {}
+        def disconnect(self, **kw): pass
+
+    class MismatchASTF:
+        def __init__(self, **kw): pass
+        def connect(self):
+            raise RuntimeError("RPC configuration mismatch - server RPC configuration: 'STL', client RPC configuration: 'ASTF'")
+        def disconnect(self, **kw): pass
+
+    fake_astf_mod = types.ModuleType('trex.astf.api')
+    fake_astf_mod.ASTFClient = MismatchASTF
+    monkeypatch.setitem(sys.modules, 'trex', types.ModuleType('trex'))
+    monkeypatch.setitem(sys.modules, 'trex.astf', types.ModuleType('trex.astf'))
+    monkeypatch.setitem(sys.modules, 'trex.astf.api', fake_astf_mod)
+
+    api.bench.connected, api.bench.driver, api.bench.mode = True, 'live', 'STL'
+    api.bench.client, api.bench.owned = LiveSTL(), [0]
+    res = client.post('/api/connect', json={'driver': 'live', 'mode': 'ASTF'})
+    assert res.status_code == 409
+    assert 'Engine mode mismatch' in res.json()['detail']
+    assert 'running in STL mode, not ASTF' in res.json()['detail']
+    # Existing live STL session and ownership must stay intact
+    assert api.bench.connected is True
+    assert api.bench.mode == 'STL'
+    assert api.bench.owned == [0]
+

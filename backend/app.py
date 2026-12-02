@@ -281,46 +281,56 @@ class Bench:
     def connect(self, connection: Connection):
         if self.running:
             raise HTTPException(409, "Stop the current run before changing connections")
+
+        new_client = None
+        new_version = "3.08 (demo)"
+        if connection.driver == "live":
+            if not SDK.exists():
+                raise HTTPException(503, f"TRex SDK not installed at {SDK}")
+            if str(SDK) not in sys.path:
+                sys.path.insert(0, str(SDK))
+            if connection.mode == "STL":
+                from trex.stl.api import STLClient
+                new_client = STLClient(server=SERVER, username="workbench", verbose_level="error", sync_timeout=3, async_timeout=3)
+            else:
+                from trex.astf.api import ASTFClient
+                new_client = ASTFClient(server=SERVER, username="workbench", verbose_level="error", sync_timeout=3, async_timeout=3)
+            try:
+                new_client.connect()
+                version = new_client.get_server_version()
+                new_version = str(version.get("version", "Unknown"))
+            except Exception as exc:
+                try:
+                    new_client.disconnect(stop_traffic=False, release_ports=False)
+                except Exception:
+                    pass
+                msg = str(exc)
+                if "RPC configuration mismatch" in msg or "server RPC configuration" in msg:
+                    other = "STL" if connection.mode == "ASTF" else "ASTF"
+                    flag = "--astf" if connection.mode == "ASTF" else "--stl"
+                    raise HTTPException(
+                        409,
+                        f"Engine mode mismatch: live TRex server is running in {other} mode, not {connection.mode}. "
+                        f"Restart TRex on the host with -i {flag} for live {connection.mode}, or switch to Demo engine to preview {connection.mode}.",
+                    ) from exc
+                raise
+
         self.leave_memberships()
         self.arp_schedules.clear()
         if self.client:
             self.client.disconnect(stop_traffic=False, release_ports=True)
-        self.connected = False
-        self.client = None
+        self.connected = True
+        self.client = new_client
         self.owned = []
         self.profile = None
         self.driver, self.mode = connection.driver, connection.mode
+        self.version = new_version
         self.history = []
         self.packets = 0
         self.stream_map = []
         self.demo_counts = {}
         self.started = 0
         self.last_result = "No test run in this session"
-        if self.driver == "live":
-            if not SDK.exists():
-                raise HTTPException(503, f"TRex SDK not installed at {SDK}")
-            if str(SDK) not in sys.path:
-                sys.path.insert(0, str(SDK))
-            if self.mode == "STL":
-                from trex.stl.api import STLClient
-                self.client = STLClient(server=SERVER, username="workbench", verbose_level="error", sync_timeout=3, async_timeout=3)
-            else:
-                from trex.astf.api import ASTFClient
-                self.client = ASTFClient(server=SERVER, username="workbench", verbose_level="error", sync_timeout=3, async_timeout=3)
-            try:
-                self.client.connect()
-                version = self.client.get_server_version()
-                self.version = str(version.get("version", "Unknown"))
-            except Exception:
-                try:
-                    self.client.disconnect(stop_traffic=False, release_ports=True)
-                except Exception:
-                    pass
-                self.client = None
-                raise
-        self.connected = True
-        if self.driver == "demo":
-            self.version = "3.08 (demo)"
         self.previous_tick = time.monotonic()
         self.event(f"Connected to {self.mode} · {'synthetic demo' if self.driver == 'demo' else 'live TRex SDK'}")
 
