@@ -168,7 +168,7 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(statsPanel.locator('tbody tr')).toHaveCount(2);
     await expect(statsPanel.getByText(/loss/i).first()).toBeVisible();
     await expect(statsPanel.locator('.seq-pill').first()).toBeVisible();
-    await expect(statsPanel.getByText(/min .* · max /i).first()).toBeVisible();
+    await expect(statsPanel.getByText(/\d+–\d+ µs/).first()).toBeVisible();
     await statsPanel.getByRole('button', { name: /^Inspect$/i }).first().click();
     await expect(statsPanel.locator('.raw-inspect-box pre')).toContainText('"source": "synthetic"');
 

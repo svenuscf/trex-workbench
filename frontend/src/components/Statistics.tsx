@@ -23,6 +23,14 @@ type SortKey =
   | 'drop_rate_pps'
   | 'latency_us';
 
+function formatFixed(value: number | null | undefined, scale = 1, digits = 1): string {
+  if (value == null || Number.isNaN(value)) return '—';
+  return new Intl.NumberFormat('en', {
+    minimumFractionDigits: digits,
+    maximumFractionDigits: digits,
+  }).format(value / scale);
+}
+
 function deriveStreamMetrics(r: Counter) {
   const dropPkts =
     r.drop_packets ??
@@ -48,8 +56,9 @@ function deriveStreamMetrics(r: Counter) {
   const ooo = typeof errs.out_of_order === 'number' ? errs.out_of_order : 0;
   const dup = typeof errs.dup === 'number' ? errs.dup : 0;
 
-  const rawLat = (r.raw as { latency?: { latency?: { total_min?: number; total_max?: number } } } | null)
-    ?.latency?.latency;
+  const rawLat = (
+    r.raw as { latency?: { latency?: { total_min?: number; total_max?: number } } } | null
+  )?.latency?.latency;
   const latMin = r.latency_min_us ?? (r.rx_packets ? rawLat?.total_min ?? null : null);
   const latMax = r.latency_max_us ?? (r.rx_packets ? rawLat?.total_max ?? null : null);
 
@@ -58,7 +67,7 @@ function deriveStreamMetrics(r: Counter) {
 
 function formatPct(pct: number | null): string {
   if (pct == null) return '—';
-  if (pct === 0) return '0%';
+  if (pct === 0) return '0.00%';
   if (pct < 0.001) return '<0.001%';
   if (pct < 0.1) return `${pct.toFixed(3)}%`;
   return `${pct.toFixed(2)}%`;
@@ -101,8 +110,14 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
   const sortedPorts = useMemo(() => {
     const list = [...ports];
     list.sort((a, b) => {
-      const av = (sortKey === 'id' ? a.port : a[sortKey as keyof Counter]) as number | null | undefined;
-      const bv = (sortKey === 'id' ? b.port : b[sortKey as keyof Counter]) as number | null | undefined;
+      const av = (sortKey === 'id' ? a.port : a[sortKey as keyof Counter]) as
+        | number
+        | null
+        | undefined;
+      const bv = (sortKey === 'id' ? b.port : b[sortKey as keyof Counter]) as
+        | number
+        | null
+        | undefined;
       return sortDir === 'asc' ? (av ?? -1) - (bv ?? -1) : (bv ?? -1) - (av ?? -1);
     });
     return list;
@@ -153,12 +168,14 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
     label,
     column,
     className = '',
+    numeric = false,
   }: {
     label: string;
     column: SortKey;
     className?: string;
+    numeric?: boolean;
   }) => (
-    <th className={className}>
+    <th className={`${className} ${numeric ? 'col-num' : ''}`.trim()}>
       <button
         type="button"
         className={`sort-th ${sortKey === column ? 'active' : ''}`}
@@ -245,43 +262,82 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
       </div>
 
       <div className="table-scroll">
-        <table className="data-table stats-table">
+        <table className="data-table stats-table fixed-stats-table">
+          {tab === 'ports' ? (
+            <colgroup>
+              <col style={{ width: '6%' }} />
+              <col style={{ width: '15%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '13%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '8%' }} />
+              <col style={{ width: '8%' }} />
+            </colgroup>
+          ) : mode === 'STL' ? (
+            <colgroup>
+              <col style={{ width: '17.5%' }} />
+              <col style={{ width: '7.5%' }} />
+              <col style={{ width: '14%' }} />
+              <col style={{ width: '9.5%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '12.5%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '8%' }} />
+            </colgroup>
+          ) : (
+            <colgroup>
+              <col style={{ width: '19%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '11%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '8%' }} />
+            </colgroup>
+          )}
+
           <thead>
             {tab === 'ports' ? (
               <tr>
                 <SortHeader label="Port" column="id" />
                 <th>Link / State</th>
-                <SortHeader label="Tx pps" column="tx_pps" className="tx" />
-                <SortHeader label="Rx pps" column="rx_pps" className="rx" />
-                <SortHeader label="Tx Mbps L1" column="tx_bps" className="tx" />
-                <SortHeader label="Rx Mbps L1" column="rx_bps" className="rx" />
-                <SortHeader label="Tx pkts" column="tx_packets" />
-                <SortHeader label="Rx pkts" column="rx_packets" />
-                <th>Tx − Rx Δ</th>
-                <th>Tx / Rx err</th>
+                <SortHeader label="Tx pps" column="tx_pps" className="tx" numeric />
+                <SortHeader label="Rx pps" column="rx_pps" className="rx" numeric />
+                <SortHeader label="Tx Mbps L1" column="tx_bps" className="tx" numeric />
+                <SortHeader label="Rx Mbps L1" column="rx_bps" className="rx" numeric />
+                <SortHeader label="Tx pkts" column="tx_packets" numeric />
+                <SortHeader label="Rx pkts" column="rx_packets" numeric />
+                <th className="col-num">Tx − Rx Δ</th>
+                <th className="col-num">Tx / Rx err</th>
               </tr>
             ) : mode === 'STL' ? (
               <tr>
                 <SortHeader label="Stream / Tx port" column="id" />
-                <th>PG / Stream</th>
-                <SortHeader label="Tx pps" column="tx_pps" className="tx" />
-                <SortHeader label="Rx pps" column="rx_pps" className="rx" />
-                <SortHeader label="Tx / Rx pkts" column="tx_packets" />
-                <SortHeader label="Drop rate" column="drop_rate_pps" />
-                <SortHeader label="Drops / Loss" column="drop_packets" />
-                <SortHeader label="Latency µs" column="latency_us" />
+                <th>PG / ID</th>
+                <SortHeader label="Tx pps" column="tx_pps" className="tx" numeric />
+                <SortHeader label="Rx pps" column="rx_pps" className="rx" numeric />
+                <SortHeader label="Tx / Rx pkts" column="tx_packets" numeric />
+                <SortHeader label="Drop rate" column="drop_rate_pps" numeric />
+                <SortHeader label="Drops / Loss" column="drop_packets" numeric />
+                <SortHeader label="Latency µs" column="latency_us" numeric />
                 <th className="col-actions">Raw</th>
               </tr>
             ) : (
               <tr>
                 <SortHeader label="Template group" column="id" />
                 <th>Group name</th>
-                <SortHeader label="Tx pps" column="tx_pps" className="tx" />
-                <SortHeader label="Rx pps" column="rx_pps" className="rx" />
-                <SortHeader label="Tx pkts" column="tx_packets" />
-                <SortHeader label="Rx pkts" column="rx_packets" />
-                <th>Tx − Rx Δ</th>
-                <th>Active flows</th>
+                <SortHeader label="Tx pps" column="tx_pps" className="tx" numeric />
+                <SortHeader label="Rx pps" column="rx_pps" className="rx" numeric />
+                <SortHeader label="Tx pkts" column="tx_packets" numeric />
+                <SortHeader label="Rx pkts" column="rx_packets" numeric />
+                <th className="col-num">Tx − Rx Δ</th>
+                <th className="col-num">Active flows</th>
                 <th className="col-actions">Raw</th>
               </tr>
             )}
@@ -299,28 +355,28 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                       <td className="mono">
                         <strong>P{p.port}</strong>
                       </td>
-                      <td>
+                      <td className="cell-ellipsis">
                         <span className={`link-badge ${p.link ? 'up' : 'down'}`}>
                           <span className="led" aria-hidden="true" />
                           {p.link ? 'UP' : 'DOWN'}
                         </span>
                         <span className="state-inline">{p.state}</span>
                       </td>
-                      <td className="mono">{formatNumber(p.tx_pps)}</td>
-                      <td className="mono">{formatNumber(p.rx_pps)}</td>
-                      <td className="mono">
-                        <div className="bar-cell">
-                          <span>{formatNumber(p.tx_bps, 1e6)}</span>
+                      <td className="mono col-num">{formatFixed(p.tx_pps, 1, 1)}</td>
+                      <td className="mono col-num">{formatFixed(p.rx_pps, 1, 1)}</td>
+                      <td className="mono col-num">
+                        <div className="bar-cell num-bar">
+                          <span>{formatFixed(p.tx_bps, 1e6, 2)}</span>
                           <div className="cell-bar tx" aria-hidden="true">
                             <div style={{ width: `${barPct}%` }} />
                           </div>
                         </div>
                       </td>
-                      <td className="mono">{formatNumber(p.rx_bps, 1e6)}</td>
-                      <td className="mono">{formatNumber(p.tx_packets, 1, 0)}</td>
-                      <td className="mono">{formatNumber(p.rx_packets, 1, 0)}</td>
-                      <td>{renderPortDelta(p.tx_packets, p.rx_packets)}</td>
-                      <td className="mono">
+                      <td className="mono col-num">{formatFixed(p.rx_bps, 1e6, 2)}</td>
+                      <td className="mono col-num">{formatNumber(p.tx_packets, 1, 0)}</td>
+                      <td className="mono col-num">{formatNumber(p.rx_packets, 1, 0)}</td>
+                      <td className="col-num">{renderPortDelta(p.tx_packets, p.rx_packets)}</td>
+                      <td className="mono col-num">
                         {formatNumber(p.tx_errors, 1, 0)} / {formatNumber(p.rx_errors, 1, 0)}
                       </td>
                     </tr>
@@ -354,18 +410,18 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                   return (
                     <Fragment key={rowId}>
                       <tr className={isOpen ? 'selected-row' : ''}>
-                        <td>
-                          <strong>{r.name}</strong>
+                        <td className="cell-ellipsis" title={r.name}>
+                          <strong className="cell-name-clip">{r.name}</strong>
                           <small className="cell-sub">
                             {mode === 'STL' ? `Tx P${r.port}` : 'Client-side TCP'}
                           </small>
                         </td>
-                        <td className="mono">
+                        <td className="mono cell-ellipsis">
                           {mode === 'STL' ? `${r.pg_id} / ${r.stream_id ?? '—'}` : r.tg_name}
                         </td>
-                        <td className="mono">
-                          <div className="bar-cell">
-                            <span>{formatNumber(r.tx_pps)}</span>
+                        <td className="mono col-num">
+                          <div className="bar-cell num-bar">
+                            <span>{formatFixed(r.tx_pps, 1, 1)}</span>
                             {r.tx_pps != null && (
                               <div className="cell-bar tx" aria-hidden="true">
                                 <div style={{ width: `${barPct}%` }} />
@@ -373,23 +429,23 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                             )}
                           </div>
                         </td>
-                        <td className="mono">{formatNumber(r.rx_pps)}</td>
+                        <td className="mono col-num">{formatFixed(r.rx_pps, 1, 1)}</td>
 
                         {mode === 'STL' ? (
                           <>
-                            <td className="mono">
+                            <td className="mono col-num">
                               <div>{formatNumber(r.tx_packets, 1, 0)}</div>
                               <small className="cell-sub">
                                 Rx {formatNumber(r.rx_packets, 1, 0)}
                               </small>
                             </td>
 
-                            <td className="mono">
+                            <td className="mono col-num">
                               <div className={rateCls}>
                                 <strong>
                                   {m.dropRatePps == null
                                     ? '—'
-                                    : `${formatNumber(m.dropRatePps, 1, 1)} pps`}
+                                    : `${formatFixed(m.dropRatePps, 1, 1)} pps`}
                                 </strong>
                               </div>
                               <small className="cell-sub">
@@ -397,11 +453,8 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                               </small>
                             </td>
 
-                            <td className="mono">
-                              <div className="drop-cell-top">
-                                <strong className={dropCls}>
-                                  {m.dropPkts == null ? '—' : formatNumber(m.dropPkts, 1, 0)}
-                                </strong>
+                            <td className="mono col-num">
+                              <div className="drop-cell-top num-align">
                                 {m.seqDropped != null && (
                                   <span
                                     className={`seq-pill ${m.seqDropped > 0 ? 'bad' : 'good'}`}
@@ -420,13 +473,16 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                                     Dup {m.dup}
                                   </span>
                                 )}
+                                <strong className={dropCls}>
+                                  {m.dropPkts == null ? '—' : formatNumber(m.dropPkts, 1, 0)}
+                                </strong>
                               </div>
                               <small className="cell-sub">
                                 {m.lossPct != null ? `${formatPct(m.lossPct)} loss` : '—'}
                               </small>
                             </td>
 
-                            <td className="mono">
+                            <td className="mono col-num">
                               {r.latency === false ? (
                                 <span
                                   className="lat-off-tag"
@@ -444,12 +500,13 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                               ) : (
                                 <div>
                                   <strong>
-                                    {formatNumber(r.latency_us)} / {formatNumber(r.jitter_us)}
+                                    {formatFixed(r.latency_us, 1, 1)} /{' '}
+                                    {formatFixed(r.jitter_us, 1, 1)}
                                   </strong>
                                   {m.latMin != null && m.latMax != null && (
                                     <small className="cell-sub">
-                                      min {formatNumber(m.latMin, 1, 0)} · max{' '}
-                                      {formatNumber(m.latMax, 1, 0)}
+                                      {formatNumber(m.latMin, 1, 0)}–{formatNumber(m.latMax, 1, 0)}{' '}
+                                      µs
                                     </small>
                                   )}
                                 </div>
@@ -458,10 +515,12 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                           </>
                         ) : (
                           <>
-                            <td className="mono">{formatNumber(r.tx_packets, 1, 0)}</td>
-                            <td className="mono">{formatNumber(r.rx_packets, 1, 0)}</td>
-                            <td>{renderPortDelta(r.tx_packets, r.rx_packets)}</td>
-                            <td className="mono">{formatNumber(r.active_flows, 1, 0)}</td>
+                            <td className="mono col-num">{formatNumber(r.tx_packets, 1, 0)}</td>
+                            <td className="mono col-num">{formatNumber(r.rx_packets, 1, 0)}</td>
+                            <td className="col-num">
+                              {renderPortDelta(r.tx_packets, r.rx_packets)}
+                            </td>
+                            <td className="mono col-num">{formatNumber(r.active_flows, 1, 0)}</td>
                           </>
                         )}
 

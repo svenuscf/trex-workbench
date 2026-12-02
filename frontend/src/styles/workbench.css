@@ -184,7 +184,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .series-swatch.rx { background: var(--rx); }
 
 .strip-actions { display: flex; align-items: center; gap: 14px; flex: none; }
-.strip-state { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 128px; }
+.strip-state { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 152px; }
 .strip-step { font-size: 11px; color: var(--muted); white-space: nowrap; }
 .mini-progress { width: 120px; height: 3px; border-radius: 2px; background: var(--raised); overflow: hidden; }
 .mini-progress > div { height: 100%; background: var(--good); transition: width 0.4s ease; }
@@ -407,6 +407,14 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .data-table tr.has-issue td:first-child { box-shadow: inset 3px 0 0 var(--danger); }
 .compact-table th, .compact-table td { padding: 7px 10px; font-size: 11.5px; }
 .traffic-table th, .traffic-table td, .stats-table th, .stats-table td { padding: 8px 9px; font-size: 11.5px; }
+
+.fixed-stats-table { table-layout: fixed; min-width: 1020px; width: 100%; }
+.data-table th.col-num, .data-table td.col-num { text-align: right; }
+.data-table th.col-num .sort-th { justify-content: flex-end; width: 100%; }
+.cell-ellipsis { overflow: hidden; text-overflow: ellipsis; }
+.cell-name-clip { display: block; overflow: hidden; text-overflow: ellipsis; }
+.bar-cell.num-bar { justify-content: flex-end; }
+.drop-cell-top.num-align { justify-content: flex-end; }
 
 .col-check { width: 38px; text-align: center; }
 .col-actions, .cell-actions { text-align: right; }
@@ -637,6 +645,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .legend { display: flex; align-items: center; gap: 6px; font-size: 11px; font-family: var(--font-mono); }
 .legend-btn {
   display: inline-flex; align-items: center; gap: 5px;
+  min-width: 150px;
   border: 1px solid var(--line); background: var(--inset); border-radius: 4px;
   padding: 3px 7px; font-size: 11px; font-family: var(--font-mono);
 }
