@@ -176,9 +176,8 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await page.locator('.status-strip').getByRole('button', { name: /Compile \(2\)/i }).click();
     await expect(statsPanel.locator('.lat-off-tag')).toHaveText('Off');
 
-    // Continuous mode -> sticky StatusStrip Stop
+    // Continuous mode works immediately WITHOUT needing to recompile -> sticky StatusStrip Stop
     await page.getByRole('button', { name: /^Continuous$/i }).click();
-    await page.locator('.status-strip').getByRole('button', { name: /Compile \(2\)/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
     await page.locator('.status-strip').getByRole('button', { name: /Start STL/i }).click();
     await page.getByRole('dialog').getByRole('button', { name: /^Start run$/i }).click();

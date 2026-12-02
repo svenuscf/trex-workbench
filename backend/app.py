@@ -209,6 +209,9 @@ class Profile(PacketFields):
 
 class Start(BaseModel):
     confirmation: Literal["START"]
+    continuous: bool | None = None
+    duration: int | None = Field(default=None, ge=1, le=300)
+    arp_keepalive: bool | None = None
 
 
 class EngineSwitch(BaseModel):
@@ -677,14 +680,39 @@ class Bench:
                     self.event(f"Periodic ARP stopped on P{port}: {exc}", "error")
 
     def _astf_active(self, port_ids: list[int] | None = None) -> bool:
-        """ASTFClient.is_traffic_active() with ports=None fails when no ports are owned."""
+        """Detect active live ASTF traffic reliably on TRex v3.08.
+
+        On v3.08 ASTF, is_traffic_active() can return empty set() even while the
+        profile is in STATE_TX. Prefer get_profiles_state() and get_active_ports(owned=False).
+        """
+        if hasattr(self.client, "get_profiles_state"):
+            try:
+                states = self.client.get_profiles_state() or {}
+                if any(
+                    st in ("STATE_TX", "STATE_ASTF_PARSE", "STATE_ASTF_BUILD", "STATE_ASTF_CLEANUP")
+                    for st in states.values()
+                ):
+                    return True
+            except Exception:
+                pass
+        if hasattr(self.client, "get_active_ports"):
+            try:
+                if self.client.get_active_ports(owned=False):
+                    return True
+            except TypeError:
+                if self.client.get_active_ports():
+                    return True
+            except Exception:
+                pass
         ids = port_ids if port_ids is not None else [p["id"] for p in self.ports()]
         if not ids:
             return False
-        try:
-            return bool(self.client.is_traffic_active(ports=ids))
-        except TypeError:
-            return bool(self.client.is_traffic_active())
+        if hasattr(self.client, "is_traffic_active"):
+            try:
+                return bool(self.client.is_traffic_active(ports=ids))
+            except TypeError:
+                return bool(self.client.is_traffic_active())
+        return False
 
     def apply(self, profile: Profile):
         from .traffic import compile_stl, compile_astf, stream_id, port_pg_ids
@@ -775,11 +803,9 @@ class Bench:
                 self.profile = None
                 self.stream_map = []
                 self.astf_prev_tg = {}
-                if hasattr(self.client, "clear_profile"):
-                    try:
-                        self.client.clear_profile()
-                    except Exception:
-                        pass
+                # Do not call clear_profile() here: on TRex v3.08 ASTF, calling
+                # clear_profile() in STATE_ASTF_LOADED triggers a C++ assert(astf_db)
+                # crash in TrexAstfPerProfile::remove(). load_profile() replaces cleanly.
                 self.client.load_profile(compiled)
         else:
             counts = {}
@@ -794,12 +820,25 @@ class Bench:
         self.packets = 0
         self.event(f"Compiled {len(entries)} {self.mode} {'streams' if self.mode == 'STL' else 'templates'}: {profile.name}")
 
-    def start(self):
+    def start(self, body: Start | None = None):
         self.require(True)
         if self.running:
             raise HTTPException(409, "A run is already active")
         if not self.profile:
             raise HTTPException(409, "Apply a profile before starting")
+        if body is not None:
+            updates = {}
+            if body.continuous is not None:
+                updates["continuous"] = body.continuous
+            if body.duration is not None:
+                limits = rate_limits()
+                if body.duration > limits["duration"]:
+                    raise HTTPException(422, f"Duration exceeds configured limit: {int(limits['duration'])} s")
+                updates["duration"] = body.duration
+            if body.arp_keepalive is not None:
+                updates["arp_keepalive"] = body.arp_keepalive
+            if updates:
+                self.profile = self.profile.model_copy(update=updates)
         links = {p["id"]: p["link"] for p in self.ports()}
         if not set(self.profile.ports) <= set(self.owned):
             raise HTTPException(409, "Port ownership changed; acquire and apply again")
@@ -820,7 +859,7 @@ class Bench:
             else:
                 self.client.start(mult=1, duration=-1 if self.profile.continuous else self.profile.duration,
                                   client_mask=sum(1 << p for p in self.profile.ports if p % 2 == 0),
-                                  e_duration=0, t_duration=5)
+                                  e_duration=0, t_duration=0 if self.profile.continuous else 5)
         self.running = True
         self.started = self.previous_tick = time.monotonic()
         self.demo_counts = {}
@@ -836,9 +875,10 @@ class Bench:
         self.require(True)
         if self.driver == "demo" and self.running:
             self.snapshot()  # Account for the final interval before stopping.
-        if self.driver == "live" and self.running:
+        live_astf_active = self.driver == "live" and self.mode == "ASTF" and bool(self.owned) and self._astf_active()
+        if self.driver == "live" and (self.running or live_astf_active):
             self.client.stop(ports=self.profile.ports) if self.mode == "STL" else self.client.stop()
-        if self.running:
+        if self.running or live_astf_active:
             self.event("Operator stopped this session's run", "warning")
         self.running = False
         self.stop_arp(only_auto=True)
@@ -1038,10 +1078,17 @@ class Bench:
                         "raw": group})
                 raw["workbench_template_stats"] = groups
             active = bool(set(self.client.get_active_ports()) & set(self.profile.ports)) if self.mode == "STL" and self.profile else self._astf_active(port_ids) if self.mode == "ASTF" else False
-            if self.running and not active:
+            if self.mode == "ASTF" and active and self.owned:
+                self.running = True
+                for port in ports:
+                    if port["owned"] and port["state"] == "IDLE":
+                        port["state"] = "TRANSMITTING"
+            elif self.running and not active:
                 self.event("Live engine reports run complete", "success")
                 self.last_result = "Engine stopped · inspect counters for pass/fail"
-            self.running = self.running and active
+                self.running = False
+            else:
+                self.running = self.running and active
         self.previous_tick = now
         self.history.append({"time": time.time(), "tx": metrics["tx_bps"], "rx": metrics["rx_bps"]})
         self.history = self.history[-90:]
@@ -1176,7 +1223,7 @@ def profile(body: Profile):
 
 @app.post("/api/start")
 def start(body: Start):
-    return operation(bench.start)
+    return operation(lambda: bench.start(body))
 
 
 @app.post("/api/stop")

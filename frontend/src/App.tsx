@@ -404,7 +404,16 @@ export default function App() {
 
   async function handleStart() {
     setConfirmOpen(false);
-    await act('start', { confirmation: 'START' }, 'start');
+    await act(
+      'start',
+      {
+        confirmation: 'START',
+        continuous: draft.continuous,
+        duration: draft.duration,
+        arp_keepalive: draft.arp_keepalive,
+      },
+      'start',
+    );
   }
 
   async function handleExportReport() {
@@ -702,15 +711,12 @@ export default function App() {
                   validationCount={validationIssues.length}
                   onChangeContinuous={(continuous) => {
                     setDraft((p) => ({ ...p, continuous }));
-                    markDraft();
                   }}
                   onChangeArpKeepalive={(arp_keepalive) => {
                     setDraft((p) => ({ ...p, arp_keepalive }));
-                    markDraft();
                   }}
                   onChangeDuration={(duration) => {
                     setDraft((p) => ({ ...p, duration }));
-                    markDraft();
                   }}
                   onRequestStart={() => setConfirmOpen(true)}
                   onStop={() => void act('stop')}

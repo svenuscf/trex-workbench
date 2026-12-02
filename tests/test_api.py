@@ -634,19 +634,19 @@ def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(c
     api.bench.connected, api.bench.driver, api.bench.mode = True, 'live', 'ASTF'
     api.bench.client, api.bench.owned = live, [0, 1]
 
-    # Compile before start: get_tg_names() is empty -> must NOT crash with ASTFErrorBadTG
+    # Compile before start: get_tg_names() is empty -> must NOT call clear_profile() or crash
     compiled = client.post('/api/profile', json={
-        'protocol': 'TCP', 'latency': False, 'continuous': True,
+        'protocol': 'TCP', 'latency': False, 'continuous': False,
         'streams': [{'id': 1, 'pg_id': 1001, 'protocol': 'TCP', 'latency': False, 'dst_port': 80, 'cps': 100, 'flows': 1}],
     })
     assert compiled.status_code == 200
-    assert live.cleared == 1 and live.loaded == 1
+    assert live.cleared == 0 and live.loaded == 1
     assert compiled.json()['stream_stats'][0]['available'] is False
 
-    # After start: e_duration must be 0 so continuous ASTF does not self-abort at 5s
-    started = client.post('/api/start', json={'confirmation': 'START'})
+    # Switching to Continuous on /api/start works without recompiling, and e_duration=0, t_duration=0
+    started = client.post('/api/start', json={'confirmation': 'START', 'continuous': True})
     assert started.status_code == 200
-    assert live.start_kwargs['duration'] == -1 and live.start_kwargs['e_duration'] == 0
+    assert live.start_kwargs['duration'] == -1 and live.start_kwargs['e_duration'] == 0 and live.start_kwargs['t_duration'] == 0
     data = started.json()
     assert data['metrics']['cps'] == 125.5
     assert data['metrics']['active_flows'] == 48
@@ -662,4 +662,35 @@ def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(c
     assert row['sessions_closed'] == 200
     assert row['session_drops'] == 3
     assert row['retransmits'] == 7
+
+
+def test_live_astf_running_uses_profile_state_when_is_traffic_active_returns_empty(client, monkeypatch):
+    class LiveASTFProfileState:
+        tx = True
+        stopped = 0
+        def get_port_info(self):
+            return [{'index': 0, 'link': 'UP', 'status': 'IDLE'}, {'index': 1, 'link': 'UP', 'status': 'IDLE'}]
+        def get_acquired_ports(self): return [0, 1]
+        def is_traffic_active(self, ports=None): return set()  # Real v3.08 quirk: returns empty even in STATE_TX
+        def get_profiles_state(self): return {'_': 'STATE_TX' if self.tx else 'STATE_ASTF_LOADED'}
+        def get_active_ports(self, owned=True): return [0, 1] if (self.tx and not owned) else []
+        def get_stats(self, ports):
+            return {'global': {'cpu_util': 1.0, 'tx_cps': 100.0}, 'total': {'tx_pps': 700, 'rx_pps': 700},
+                    'traffic': {'client': {'m_active_flows': 50}, 'server': {}}, 'latency': [], 0: {}, 1: {}}
+        def stop(self):
+            self.stopped += 1
+            self.tx = False
+
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+    live = LiveASTFProfileState()
+    api.bench.connected, api.bench.driver, api.bench.mode = True, 'live', 'ASTF'
+    api.bench.client, api.bench.owned, api.bench.running = live, [0, 1], True
+
+    state = client.get('/api/state').json()
+    assert state['running'] is True
+    assert all(p['state'] == 'TRANSMITTING' for p in state['ports'])
+
+    stopped = client.post('/api/stop', json={}).json()
+    assert live.stopped == 1
+    assert stopped['running'] is False
 
