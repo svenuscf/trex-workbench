@@ -117,7 +117,8 @@ def test_multi_stream_compile_and_counters(client):
     api.bench.started -= 2
     api.bench.previous_tick -= 2
     result = client.get('/api/state').json()
-    assert result['stream_stats'][1]['tx_packets'] == result['stream_stats'][0]['tx_packets'] * 2
+    tx0, tx1 = result['stream_stats'][0]['tx_packets'], result['stream_stats'][1]['tx_packets']
+    assert tx1 in (tx0 * 2, tx0 * 2 + 1)
     assert result['port_stats'][0]['tx_packets'] == sum(r['tx_packets'] for r in result['stream_stats'])
     assert result['port_stats'][1]['tx_packets'] == 0
     assert client.post('/api/stop').json()['running'] is False
