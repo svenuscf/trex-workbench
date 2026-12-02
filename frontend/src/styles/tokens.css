@@ -1,0 +1,96 @@
+:root {
+  /* Typography — strict CSP safe (no external font fetches) */
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Geometry & layout */
+  --sidebar-w: 226px;
+  --topbar-h: 52px;
+  --strip-h: 68px;
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  /* Light theme (daylight lab / documentation) */
+  --bg: #edf1f7;
+  --panel: #ffffff;
+  --raised: #f5f8fc;
+  --inset: #eef2f7;
+  --line: #d4deeb;
+  --line-strong: #b9c8dc;
+  --text: #0f1f36;
+  --muted: #4b607a;
+  --subtle: #647b96;
+
+  --sidebar-bg: #0c1524;
+  --sidebar-line: #1e2d45;
+  --sidebar-text: #a5b7cf;
+  --sidebar-muted: #6d83a2;
+  --sidebar-hover: #152338;
+  --sidebar-active: #1b2f4b;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-bg: #e8f0ff;
+  --accent-border: #93b8ff;
+
+  --tx: #0891b2;
+  --rx: #7c3aed;
+  --good: #059669;
+  --good-bg: #e7f7f1;
+  --good-border: #9de2c8;
+  --warn: #b45309;
+  --warn-bg: #fef5e7;
+  --warn-border: #f3ce8e;
+  --danger: #dc2626;
+  --danger-bg: #fef2f2;
+  --danger-border: #f5b4b4;
+
+  --field-bg: #ffffff;
+  --shadow-sm: 0 1px 2px rgba(15, 31, 54, 0.05);
+  --shadow-md: 0 8px 24px rgba(15, 31, 54, 0.14);
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg: #080e18;
+  --panel: #0f1827;
+  --raised: #152236;
+  --inset: #0b1320;
+  --line: #22334c;
+  --line-strong: #32496b;
+  --text: #e6effa;
+  --muted: #9ab0cc;
+  --subtle: #738cab;
+
+  --sidebar-bg: #070d16;
+  --sidebar-line: #1c2b42;
+  --sidebar-text: #a5b7cf;
+  --sidebar-muted: #667d9c;
+  --sidebar-hover: #111e32;
+  --sidebar-active: #182b47;
+
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --accent-bg: rgba(59, 130, 246, 0.16);
+  --accent-border: rgba(96, 165, 250, 0.45);
+
+  --tx: #22d3ee;
+  --rx: #a78bfa;
+  --good: #34d399;
+  --good-bg: rgba(16, 185, 129, 0.14);
+  --good-border: rgba(52, 211, 153, 0.36);
+  --warn: #fbbf24;
+  --warn-bg: rgba(245, 158, 11, 0.14);
+  --warn-border: rgba(251, 191, 36, 0.36);
+  --danger: #fb7185;
+  --danger-bg: rgba(244, 63, 94, 0.14);
+  --danger-border: rgba(251, 113, 133, 0.4);
+
+  --field-bg: #0b1320;
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 14px 36px rgba(0, 0, 0, 0.55);
+
+  color-scheme: dark;
+}

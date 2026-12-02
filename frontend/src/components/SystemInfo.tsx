@@ -1,0 +1,118 @@
+import { Download } from 'lucide-react';
+import type { Snapshot } from '../types';
+
+interface SystemInfoProps {
+  state: Snapshot;
+}
+
+export function SystemInfo({ state }: SystemInfoProps) {
+  const limits = state.limits ?? { pps: 100000, mbps: 100, percent: 1, duration: 300 };
+
+  return (
+    <section className="panel system-panel" aria-label="Connection and operating model">
+      <div className="section-head">
+        <div className="section-title">
+          <span className="eyebrow">OPERATING MODEL &amp; GUARDRAILS</span>
+          <h3>Connection &amp; safety configuration</h3>
+        </div>
+      </div>
+
+      <dl className="kv-list">
+        <dt>Frontend access</dt>
+        <dd>Loopback only (127.0.0.1) via SSH tunnel · single operator, single backend worker.</dd>
+
+        <dt>TRex control plane</dt>
+        <dd className="mono">
+          Python SDK → localhost:4501 / 4500 · {state.connected ? state.engine : 'Not connected'} ({state.version})
+        </dd>
+
+        <dt>Live write lock</dt>
+        <dd>
+          {state.live_enabled
+            ? 'Enabled (TREX_GUI_ALLOW_LIVE_TRAFFIC=1) — acquired lab ports may transmit.'
+            : 'Locked (read-only default) — Demo engine works freely; live writes require explicit env opt-in.'}
+        </dd>
+
+        <dt>Safety rate caps</dt>
+        <dd className="mono">
+          STL: {limits.pps.toLocaleString()} pps / {limits.mbps} Mbps / {limits.percent}% per port ·
+          ASTF: 10,000 CPS · Timed max: {limits.duration} s
+        </dd>
+
+        <dt>Allowed lab networks</dt>
+        <dd className="mono">10.0.0.0/8 · 172.16.0.0/12 · 20.0.0.0/24 (192.168.0.0/16 blocked)</dd>
+
+        <dt>STL / ASTF modes</dt>
+        <dd>
+          Both workspaces supported; live TRex must already be running in the selected mode. The GUI
+          never starts TRex, binds NIC drivers, or forces port ownership.
+        </dd>
+
+        <dt>Reports &amp; honesty</dt>
+        <dd>
+          JSON snapshots tag demo vs. live and retain raw SDK counters. Missing counters always
+          display — rather than zero.
+        </dd>
+
+        <dt>Scope limits</dt>
+        <dd>
+          Multi-stream IPv4 STL (with PG IDs) and multi-template ASTF. PCAP replay, full IGMP host /
+          EMU state machine, IPv6 builder, and multi-user authentication are not yet implemented.
+        </dd>
+      </dl>
+    </section>
+  );
+}
+
+interface SessionCountersProps {
+  state: Snapshot;
+  busy: string;
+  onExportReport: () => void;
+}
+
+export function SessionCounters({ state, busy, onExportReport }: SessionCountersProps) {
+  const stats = state.metrics;
+
+  return (
+    <section className="panel counters-panel" aria-label="Session aggregate counters">
+      <div className="section-head">
+        <div className="section-title">
+          <span className="eyebrow">AGGREGATE TOTALS</span>
+          <h3>Session counters</h3>
+        </div>
+        <button
+          type="button"
+          className="button small"
+          disabled={!state.connected || Boolean(busy)}
+          onClick={onExportReport}
+        >
+          <Download size={14} aria-hidden="true" />
+          <span>{busy === 'export' ? 'Exporting…' : 'Export JSON report'}</span>
+        </button>
+      </div>
+
+      <div className="counter-grid">
+        <div className="counter-box">
+          <span>Transmitted packets</span>
+          <strong className="mono">{stats ? stats.tx_packets.toLocaleString() : '—'}</strong>
+        </div>
+        <div className="counter-box">
+          <span>Received packets</span>
+          <strong className="mono">{stats ? stats.rx_packets.toLocaleString() : '—'}</strong>
+        </div>
+        <div className="counter-box">
+          <span>Counter difference (Tx − Rx)</span>
+          <strong className="mono">
+            {stats ? Math.max(0, stats.tx_packets - stats.rx_packets).toLocaleString() : '—'}
+          </strong>
+          <small>Not a forwarding loss verdict without a verified loopback topology.</small>
+        </div>
+      </div>
+
+      <details className="raw-details">
+        <summary>Raw engine counter snapshot</summary>
+        <pre className="mono">{JSON.stringify(state.raw, null, 2)}</pre>
+      </details>
+    </section>
+  );
+}

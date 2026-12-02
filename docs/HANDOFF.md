@@ -14,7 +14,8 @@ This repository is the portable public source. Private deployment scripts, live 
 - Timed/Continuous modes, confirmation before Start, real manual Stop.
 - Compact collapsed protocol bar, automatic/manual gateway ARP, basic bounded IGMPv2 unsolicited reports and Leave.
 - Scalar/list stream-ID compatibility, valid ID zero, partial-compile cleanup, idle ownership release on graceful shutdown.
-- 37 API/protocol tests; real SDK offline profile compilation; frontend production build.
+- Modular React/TypeScript frontend (`frontend/src/components/`, `styles/tokens.css` + `workbench.css`) with sticky telemetry/run strip, dynamic port selectors, real-time pre-compile validation, per-port rate budget meters, interactive SVG throughput chart with hover inspection and pause, sortable/filterable statistics with inline raw JSON inspection, per-row IGMPv2 Leave actions, keyboard-accessible modal (`Escape`), resilient first-load retry UX, and narrow-viewport support.
+- 37 API/protocol tests; real SDK offline profile compilation; frontend production build; 7 Playwright E2E browser tests integrated into GitHub Actions CI.
 - Functional low-rate real STL tests: 300/300 packets each way in a three-second run; 987/987 each way in a Continuous run stopped by the operator. These are observations, not reproducible public hardware fixtures or performance certifications.
 
 The operator's installation was left idle with no IGMP schedule. Public-source portability changes were not deployed back to that installation during publication.
@@ -32,19 +33,18 @@ The operator's installation was left idle with no IGMP schedule. Public-source p
 
 ## Suggested next work
 
-1. Add Playwright CI coverage for row editing, mode changes, compile failures, Start/Stop, protocol expansion and reload/reconnect. Current CI includes API tests and an HTTP smoke test, not browser automation.
-2. Refactor the large `App.tsx` and process-wide backend session into smaller components/modules without changing their tested semantics. Improve keyboard navigation and narrow-screen table behavior.
-3. Implement complete IGMPv2 host behavior or integrate a suitable TRex EMU service. Include incoming-query timers, report suppression, receive filters, per-port VLAN configuration and externally verified membership before calling it full multicast support.
-4. Validate ASTF on isolated hardware. Engine restart/mode conversion remains a separate operator step; the UI must report mode mismatch clearly.
-5. Add durable profiles/session recovery and robust reconnect handling. Do not adopt another operator's running traffic or silently force ownership.
-6. Make allowed lab networks and rate budgets deployment-configurable, with secure defaults and tests.
-7. Expand STL packet/VM/burst/PCAP support and ASTF application options incrementally; keep measurement availability honest.
+1. Refactor the process-wide backend session (`backend/app.py`) into smaller modules without changing tested semantics.
+2. Implement complete IGMPv2 host behavior or integrate a suitable TRex EMU service. Include incoming-query timers, report suppression, receive filters, per-port VLAN configuration and externally verified membership before calling it full multicast support.
+3. Validate ASTF on isolated hardware. Engine restart/mode conversion remains a separate operator step; the UI must report mode mismatch clearly.
+4. Add durable profiles/session recovery and robust reconnect handling. Do not adopt another operator's running traffic or silently force ownership.
+5. Make allowed lab networks and rate budgets deployment-configurable, with secure defaults and tests.
+6. Expand STL packet/VM/burst/PCAP support and ASTF application options incrementally; keep measurement availability honest.
 
 ## Known limits
 
 No live ASTF verification, multicast forwarding certification, line-rate benchmark, calibrated latency accuracy, IPv6 builder, PCAP replay, multi-user arbitration, application login or durable session store. IGMP session duration is bounded separately from benchmark run mode.
 
-A first API hydration failure may require refreshing the page; initialization/reconnect UX deserves coverage. Continuous mode relies on operator Stop or graceful backend shutdown, not browser lifetime. A hard crash is not guaranteed to stop traffic.
+Continuous mode relies on operator Stop or graceful backend shutdown, not browser lifetime. A hard crash is not guaranteed to stop traffic.
 
 ## Definition of done for a follow-up
 

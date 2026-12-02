@@ -1,125 +1,651 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
-import Statistics, { type Counter } from './Statistics';
-import Protocols from './Protocols';
-import { Sun, Moon, Plus, Copy, Trash2, Activity, Cable, ChevronRight, CircleHelp, Download, FileJson, Gauge, Layers3, LockKeyhole, Network, Play, PlugZap, Radio, Settings2, ShieldCheck, Square, TerminalSquare, Unplug, Upload, Waves } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertCircle, RefreshCw, WifiOff, X } from 'lucide-react';
+import type {
+  Driver,
+  Mode,
+  Packet,
+  Profile,
+  ProfileDraft,
+  Section,
+  Snapshot,
+  Stream,
+  Theme,
+} from './types';
+import {
+  DEFAULT_PACKET,
+  INITIAL_SNAPSHOT,
+  downloadJson,
+  request,
+  seedStreams,
+} from './api';
+import { validateProfile } from './validation';
+import Sidebar from './components/Sidebar';
+import TopBar from './components/TopBar';
+import StatusStrip from './components/StatusStrip';
+import PortGrid from './components/PortGrid';
+import Protocols from './components/Protocols';
+import TrafficTable from './components/TrafficTable';
+import ThroughputChart from './components/ThroughputChart';
+import RunControl from './components/RunControl';
+import Statistics from './components/Statistics';
+import EventLog from './components/EventLog';
+import { SessionCounters, SystemInfo } from './components/SystemInfo';
+import StartConfirmModal from './components/StartConfirmModal';
 
-type Mode = 'STL'|'ASTF';
-type Driver = 'demo'|'live';
-type Port = {id:number; name:string; pci:string; mac:string; link:boolean; speed:number; owned:boolean; state:string;source_ip?:string;gateway?:string;gateway_mac?:string};
-type Packet = {name:string; ports:number[]; protocol:'UDP'|'TCP'; src_ip:string; dst_ip:string; src_port:number; dst_port:number; frame_size:number; vlan:number|null; flows:number; rate:number; unit:'pps'|'mbps'|'percent'; duration:number; latency:boolean; cps:number; response_bytes:number};
-type Stream = Packet & {id:number;port:number;pg_id:number;enabled:boolean};
-type Profile = Packet & {continuous?:boolean;streams?:Stream[]};
-type Metrics = {tx_pps:number; rx_pps:number; tx_bps:number; rx_bps:number; tx_packets:number; rx_packets:number; cpu:number; latency_us:number|null; active_flows:number};
-type Snapshot = {memberships?:{port:number;group:string;source:string;reports:number;last_sent:number;expires:number}[];connected:boolean; driver:Driver; mode:Mode; live_enabled:boolean; engine:string; version:string; running:boolean; ports:Port[]; owned:number[]; profile:Profile|null; metrics:Metrics|null; history:{time:number;tx:number;rx:number}[]; events:{id:string;time:number;text:string;level:string}[]; last_result:string; elapsed?:number; raw:unknown; sample_time:number;port_stats:Counter[];stream_stats:Counter[]};
-const DEFAULT:Profile = {name:'IPv4 UDP baseline',ports:[0,1],protocol:'UDP',src_ip:'10.0.0.2',dst_ip:'20.0.0.2',src_port:1025,dst_port:80,frame_size:128,vlan:null,flows:1,rate:1000,unit:'pps',duration:10,latency:true,cps:100,response_bytes:1024};
-const seed=(mode:Mode):Stream[]=> mode==='STL'?[{...DEFAULT,id:1,port:0,pg_id:1001,enabled:true,name:'UDP / client to server'},{...DEFAULT,id:2,port:1,pg_id:1002,enabled:true,name:'UDP / server to client',src_ip:'20.0.0.2',dst_ip:'10.0.0.2'}]:[{...DEFAULT,id:1,port:0,pg_id:1001,enabled:true,name:'TCP application 1',protocol:'TCP',latency:false,flows:256}];
-const INITIAL:Snapshot = {connected:false,driver:'demo',mode:'STL',live_enabled:false,engine:'Not connected',version:'3.08',running:false,ports:[],owned:[],profile:null,metrics:null,raw:null,history:[],events:[],last_result:'No test run in this session',sample_time:0,port_stats:[],stream_stats:[]};
-const compact=(v:number|undefined,unit='')=>v==null?'—':`${new Intl.NumberFormat('en',{notation:'compact',maximumFractionDigits:2}).format(v)}${unit}`;
-const clock=(v:number)=>new Date(v*1000).toLocaleTimeString([], {hour12:false});
-async function request(path:string, body?:unknown) {
-  const response=await fetch(`/api/${path}`,body===undefined?undefined:{method:'POST',headers:{'Content-Type':'application/json','X-TRex-Workbench':'1'},body:JSON.stringify(body)});
-  const data=await response.json();
-  if(!response.ok) throw new Error(typeof data.detail==='string'?data.detail:JSON.stringify(data.detail));
-  return data;
+function makeInitialDraft(mode: Mode): ProfileDraft {
+  return {
+    duration: DEFAULT_PACKET.duration,
+    continuous: false,
+    streams: seedStreams(mode),
+  };
 }
-function download(data:unknown,name:string){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 
-function Throughput({state}:{state:Snapshot}){
-  const points=state.history, max=Math.max(1,...points.flatMap(p=>[p.tx,p.rx]))/1e6*1.2;
-  const line=(key:'tx'|'rx')=>points.map((p,i)=>`${54+i/(Math.max(1,points.length-1))*678},${190-p[key]/1e6/max*157}`).join(' ');
-  return <section className="chart panel"><div className="section-head"><div><span className="eyebrow">PERFORMANCE</span><h3>L1 throughput</h3></div><div className="legend"><span className="tx">● Tx</span><span className="rx">● Rx</span><small>2 s samples</small></div></div>
-    {points.length<2?<div className="chart-empty"><Waves size={32}/><p>Connect an engine to begin sampling.</p><small>Counter data appears here; no traffic starts automatically.</small></div>:<svg viewBox="0 0 760 225" role="img" aria-label="Transmit and receive throughput in megabits per second over time">
-      {[0,1,2,3].map(i=><g key={i}><line x1="54" x2="732" y1={190-i*52.3} y2={190-i*52.3} stroke="var(--line)"/><text x="45" y={194-i*52.3} textAnchor="end" className="axis">{(max*i/3).toFixed(max<10?1:0)}</text></g>)}
-      <text x="12" y="16" className="axis">Mbps</text><polyline points={line('rx')} fill="none" stroke="var(--rx)" strokeWidth="2"/><polyline points={line('tx')} fill="none" stroke="var(--tx)" strokeWidth="2.5"/>
-      {[0,Math.floor((points.length-1)/2),points.length-1].map((n,i)=><text key={i} x={54+i*339} y="213" textAnchor={i===0?'start':i===2?'end':'middle'} className="axis">{clock(points[n].time)}</text>)}
-    </svg>}
-    <div className="chart-caption">{state.driver==='demo'?'Synthetic demo · not hardware measurements':'Source: live TRex counters'} · {state.history.length?clock(state.history.at(-1)!.time):'Awaiting samples'}</div>
-  </section>;
+function profileToPayload(mode: Mode, draft: ProfileDraft, ports: number[]): Profile {
+  const first = draft.streams[0] ?? seedStreams(mode)[0];
+  return {
+    ...DEFAULT_PACKET,
+    ...first,
+    name: `${mode} traffic configuration`,
+    ports,
+    duration: draft.duration,
+    continuous: draft.continuous,
+    streams: draft.streams,
+  };
 }
 
-function Field({label,children,hint}:{label:string;children:React.ReactNode;hint?:string}){return <label className="field"><span>{label}</span>{children}{hint&&<small>{hint}</small>}</label>;}
+export default function App() {
+  const [state, setState] = useState<Snapshot>(INITIAL_SNAPSHOT);
+  const [mode, setMode] = useState<Mode>('STL');
+  const [driver, setDriver] = useState<Driver>('demo');
+  const [draft, setDraft] = useState<ProfileDraft>(() => makeInitialDraft('STL'));
+  const [selected, setSelected] = useState<number[]>([0, 1]);
+  const [section, setSection] = useState<Section>('workspace');
+  const [activeId, setActiveId] = useState<number>(1);
+  const [editorOpen, setEditorOpen] = useState<boolean>(true);
+  const [dirty, setDirty] = useState<boolean>(true);
+  const [armed, setArmed] = useState<boolean>(false);
+  const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
+  const [busy, setBusy] = useState<string>('');
+  const [actionError, setActionError] = useState<string>('');
+  const [connError, setConnError] = useState<string>('');
+  const [initializing, setInitializing] = useState<boolean>(true);
+  const [mobileNavOpen, setMobileNavOpen] = useState<boolean>(false);
+  const [theme, setTheme] = useState<Theme>(() => {
+    const saved = localStorage.getItem('trex-theme');
+    return saved === 'light' ? 'light' : 'dark';
+  });
 
-export default function App(){
-  const [state,setState]=useState<Snapshot>(INITIAL),[mode,setMode]=useState<Mode>('STL'),[driver,setDriver]=useState<Driver>('demo');
-  const [form,setForm]=useState<Profile>({...DEFAULT,streams:seed('STL')}),[selected,setSelected]=useState<number[]>([0,1]),[section,setSection]=useState('workspace');
-  const [error,setError]=useState(''),[busy,setBusy]=useState(''),[armed,setArmed]=useState(false),[dirty,setDirty]=useState(true),[confirm,setConfirm]=useState(false);
-  const [activeId,setActiveId]=useState(1),[editorOpen,setEditorOpen]=useState(true);
-  const [theme,setTheme]=useState(()=>localStorage.getItem('trex-theme')??'dark');
-  useEffect(()=>{document.documentElement.dataset.theme=theme;localStorage.setItem('trex-theme',theme)},[theme]);
-  const entries=form.streams??[];
-  function selectEntry(entry:Stream){setEditorOpen(entry.id===activeId?!editorOpen:true);setActiveId(entry.id);setForm(p=>({...p,...entry,duration:p.duration,streams:p.streams}));}
-  function markDraft(){setDirty(true);setArmed(false);}
-  function addEntry(clone=false){const id=Math.max(0,...entries.map(s=>s.id))+1;const base=clone?(entries.find(s=>s.id===activeId)??seed(mode)[0]):seed(mode)[0];const entry={...base,id,pg_id:Math.max(1000,...entries.map(s=>s.pg_id))+1,name:`${mode==='STL'?'Stream':'Application'} ${id}`,dst_port:mode==='ASTF'?Math.max(79,...entries.map(s=>s.dst_port))+1:base.dst_port};setForm(p=>({...p,...entry,duration:p.duration,streams:[...(p.streams??[]),entry]}));setActiveId(id);setEditorOpen(true);markDraft();}
-  function removeEntry(){const next=entries.filter(s=>s.id!==activeId);setForm(p=>({...p,...next[0],duration:p.duration,streams:next}));setActiveId(next[0]?.id??0);markDraft();}
-  const hydrated=useRef(false);
-  const [initializing,setInitializing]=useState(true);
-  useEffect(()=>{let valid=true;const poll=()=>request('state').then(s=>{if(valid){setState(s);if(!hydrated.current){hydrated.current=true;setMode(s.mode);setDriver(s.driver);if(s.profile){const streams=s.profile.streams?.length?s.profile.streams:seed(s.mode);setForm({...s.profile,...streams[0],duration:s.profile.duration,streams});setActiveId(streams[0].id);setSelected(s.profile.ports);setDirty(!s.profile.streams?.length);}else{const streams=seed(s.mode);setForm({...DEFAULT,...streams[0],streams});setActiveId(1);}setInitializing(false);}}}).catch(e=>{if(valid)setError(e.message)});poll();const timer=setInterval(poll,2000);return()=>{valid=false;clearInterval(timer)}},[]);
-  const writeable=state.connected&&(state.driver==='demo'||state.live_enabled), owned=selected.length>0&&selected.every(p=>state.owned.includes(p));
-  const frozen=initializing||state.running||Boolean(busy), ready=writeable&&owned&&!dirty&&!!state.profile;
-  async function act(path:string,body:unknown={},label=path){setBusy(label);setError('');try{const result=await request(path,body);setState(result);return result;}catch(e){setError((e as Error).message);}finally{setBusy('');}}
-  function edit<K extends keyof Profile>(key:K,value:Profile[K]){setForm(p=>({...p,[key]:value,streams:(key==='duration'||key==='continuous')?p.streams:p.streams?.map(entry=>entry.id===activeId?{...entry,[key]:value}:entry)}));markDraft();}
-  async function connect(nextMode=mode){const result=await act('connect',{driver,mode:nextMode},'connect');if(result){setMode(nextMode);setDirty(true);setArmed(false);}}
-  async function changeMode(next:Mode){if(frozen)return;setMode(next);const streams=seed(next);setForm({...DEFAULT,...streams[0],streams});setActiveId(1);setDirty(true);setArmed(false);if(state.connected)await connect(next);}
-  async function apply(){const result=await act('profile',{...form,name:`${mode} traffic configuration`,ports:selected},'apply');if(result)setDirty(false);}
-  async function start(){setConfirm(false);const result=await act('start',{confirmation:'START'},'start');if(result)setArmed(false);}
-  async function exportResult(){setBusy('export');try{const data=await request('report',{});const a=document.createElement('a');a.href=data.url;a.download='';a.click();}catch(e){setError((e as Error).message)}finally{setBusy('')}}
-  function loadProfile(file?:File){if(!file)return;if(file.size>65536){setError('Profile file must be below 64 KB');return;}file.text().then(text=>{try{const doc=JSON.parse(text);const candidate=doc.profile??doc;for(const key of Object.keys(DEFAULT) as (keyof Profile)[]){if(key==='ports'||key==='vlan')continue;if(typeof candidate[key]!==typeof DEFAULT[key])throw new Error(`Invalid ${key}`);}if(!Array.isArray(candidate.ports)||candidate.ports.some((v:unknown)=>!Number.isInteger(v)))throw new Error('Invalid ports');const streams:Stream[]=candidate.streams?.length?candidate.streams:[{...candidate,id:1,pg_id:1001,port:candidate.ports[0]??0,enabled:true}];if(streams.length>64||streams.some(s=>!Number.isInteger(s.id)||!Number.isInteger(s.pg_id)||!Number.isInteger(s.port)))throw new Error('Invalid stream list');setForm({...candidate,...streams[0],duration:candidate.duration,streams});setActiveId(streams[0].id);setSelected(candidate.ports);setDirty(true);setArmed(false);setError('');}catch(e){setError(`Cannot load profile: ${(e as Error).message}`)}});}
-  const stats=state.metrics;
-  const streamEditor = <section className="editor panel"><div className="section-head"><div><span className="eyebrow">PROFILE CONFIGURATION</span><h3>{mode==='STL'?'Stream editor':'Template editor'} · {activeId}</h3></div><div className="button-group"><label className="icon-button" title="Load a structured JSON profile"><Upload size={16}/><input type="file" accept="application/json,.json" hidden disabled={frozen} onChange={e=>loadProfile(e.target.files?.[0])}/></label><button className="icon-button" title="Save profile JSON" onClick={()=>download({mode,profile:{...form,ports:selected}},'trex-profile.json')}><FileJson size={17}/></button></div></div>
-          <div className="editor-content"><Field label="Traffic item name"><input value={form.name} disabled={frozen} onChange={e=>edit('name',e.target.value)}/></Field>
-          {mode==='STL'&&<div className="fields two"><Field label="Transmit port"><select value={entries.find(s=>s.id===activeId)?.port??0} disabled={frozen} onChange={e=>{setForm(p=>({...p,streams:p.streams?.map(s=>s.id===activeId?{...s,port:+e.target.value}:s)}));markDraft()}}>{[0,1,2,3].map(p=><option key={p} value={p}>Port {p}</option>)}</select></Field><Field label="Packet group ID" hint="Unique counter identity across Tx/Rx"><input type="number" min="1" max="65535" value={entries.find(s=>s.id===activeId)?.pg_id??1001} disabled={frozen} onChange={e=>{setForm(p=>({...p,streams:p.streams?.map(s=>s.id===activeId?{...s,pg_id:+e.target.value}:s)}));markDraft()}}/></Field></div>}
-          <div className="subheading"><span>01</span>{mode==='STL'?'Packet headers':'Client / server addressing'}</div><div className="fields two"><Field label="Source IPv4"><input value={form.src_ip} disabled={frozen} onChange={e=>edit('src_ip',e.target.value)}/></Field><Field label="Destination IPv4"><input value={form.dst_ip} disabled={frozen} onChange={e=>edit('dst_ip',e.target.value)}/></Field></div>
-          <div className="fields three"><Field label={mode==='STL'?'Protocol':'Application'}><select disabled={frozen||mode==='ASTF'} value={form.protocol} onChange={e=>{edit('protocol',e.target.value as 'TCP'|'UDP');if(e.target.value==='TCP')edit('latency',false)}}><option>UDP</option><option>TCP</option></select></Field><Field label="Source port"><input type="number" value={form.src_port} disabled={frozen||mode==='ASTF'} onChange={e=>edit('src_port',+e.target.value)}/></Field><Field label="Destination port"><input type="number" value={form.dst_port} disabled={frozen} onChange={e=>edit('dst_port',+e.target.value)}/></Field></div>
-          {mode==='STL'?<><div className="fields three"><Field label="Frame bytes" hint="Includes 4-byte FCS"><input type="number" min="64" max="9000" value={form.frame_size} disabled={frozen} onChange={e=>edit('frame_size',+e.target.value)}/></Field><Field label="802.1Q VLAN" hint="Blank = untagged"><input type="number" min="1" max="4094" placeholder="Untagged" value={form.vlan??''} disabled={frozen} onChange={e=>edit('vlan',e.target.value?+e.target.value:null)}/></Field><Field label="Source IP flows" hint="Sequential field variation"><input type="number" min="1" max="4096" value={form.flows} disabled={frozen} onChange={e=>edit('flows',+e.target.value)}/></Field></div><div className="packet-stack"><span>Ethernet</span>{form.vlan&&<span>802.1Q</span>}<span>IPv4</span><span>{form.protocol}</span><span className="payload">Payload · {Math.max(0,form.frame_size-4-14-(form.vlan?4:0)-20-(form.protocol==='UDP'?8:20))} B</span></div></>:<><div className="fields two"><Field label="Client IP flows"><input type="number" min="1" max="4096" value={form.flows} disabled={frozen} onChange={e=>edit('flows',+e.target.value)}/></Field><Field label="Response payload bytes"><input type="number" min="64" max="65536" value={form.response_bytes} disabled={frozen} onChange={e=>edit('response_bytes',+e.target.value)}/></Field></div><div className="flow-diagram"><div>CLIENT<small>{form.src_ip}</small></div><span>request →<br/>← {compact(form.response_bytes)} B response</span><div>SERVER<small>{form.dst_ip}:{form.dst_port}</small></div></div></>}
-          <div className="subheading"><span>02</span>{mode==='STL'?'Transmission & measurement':'Connections & duration'}</div><div className="fields three">
-          <Field label={mode==='STL'?'Rate per stream':'Connections / second'}><input type="number" min="1" value={mode==='STL'?form.rate:form.cps} disabled={frozen} onChange={e=>mode==='STL'?edit('rate',+e.target.value):edit('cps',+e.target.value)}/></Field>
-          <Field label={mode==='STL'?'Rate unit':'Workload'}>{mode==='STL'?<select value={form.unit} disabled={frozen} onChange={e=>{edit('unit',e.target.value as Profile['unit']);edit('rate',e.target.value==='percent'?1:e.target.value==='mbps'?10:1000)}}><option value="pps">Packets / second</option><option value="mbps">Megabits / second</option><option value="percent">% line rate</option></select>:<input value="TCP request / response" disabled/>}</Field>
-          </div>
-          {mode==='STL'&&<label className="check-line"><input type="checkbox" checked={form.latency} disabled={frozen||form.protocol==='TCP'} onChange={e=>edit('latency',e.target.checked)}/>Enable UDP latency statistics <small>one PG ID per stream</small></label>}
-          <div className="editor-note"><ShieldCheck size={15}/>{mode==='STL'?'Combined per-port budget: 100k pps / 100 Mbps / 1%.':'Combined limit: 10k connections/s; 64 KiB response per template.'} Structured profiles only.</div>
-          </div>{error&&<div className="inline-error" role="status">Compile / control error: {error}</div>}<div className="editor-bottom"><span className={dirty?'draft':'saved'}>{dirty?'● Draft changes':'● Configuration compiled'}</span><button className="button primary" disabled={!writeable||!owned||frozen} onClick={apply}><Layers3 size={15}/>{busy==='apply'?'Compiling…':`Compile ${entries.filter(e=>e.enabled).length} ${mode==='STL'?'streams':'templates'}`}</button></div>
-        </section>;
-  return <div className="shell">
-    <aside className="sidebar"><div className="brand"><div className="brand-mark"><Activity size={22}/></div><div>TRex<span>WORKBENCH</span></div></div>
-      <div className="side-label">TEST PLATFORM</div>
-      <button className={section==='workspace'?'nav active':'nav'} onClick={()=>setSection('workspace')}><Layers3 size={18}/>Traffic workspace</button>
-      <button className={section==='results'?'nav active':'nav'} onClick={()=>setSection('results')}><Gauge size={18}/>Live results</button>
-      <button className={section==='events'?'nav active':'nav'} onClick={()=>setSection('events')}><TerminalSquare size={18}/>Run log<span className="count">{state.events.length}</span></button>
-      <button className={section==='system'?'nav active':'nav'} onClick={()=>setSection('system')}><Settings2 size={18}/>System & access</button>
-      <div className="side-label modes-label">ENGINE MODE</div>
-      <button className={mode==='STL'?'mode-choice chosen':'mode-choice'} disabled={frozen} onClick={()=>changeMode('STL')}><Radio size={17}/><div>Stateless<span>Packets, streams & rates</span></div><span className="mode-code">STL</span></button>
-      <button className={mode==='ASTF'?'mode-choice chosen':'mode-choice'} disabled={frozen} onClick={()=>changeMode('ASTF')}><Network size={17}/><div>Advanced stateful<span>Connections & application flows</span></div><span className="mode-code">ASTF</span></button>
-      <div className="side-bottom"><div className="device-caption">TRAFFIC ENGINE</div><strong>{state.driver==='demo'?'Synthetic demo':'Live TRex SDK'}</strong><span>TRex {state.version}</span><div><ShieldCheck size={14}/> Local access through SSH</div></div>
-    </aside>
-    <div className="main">
-      <header><div className="breadcrumb">LAB PLATFORM <ChevronRight size={13}/><strong>{section==='workspace'?'Traffic workspace':section==='results'?'Live results':section==='events'?'Run log':'System & access'}</strong></div><div className="connection-controls"><button className="button theme-toggle" aria-label="Toggle light or dark theme" onClick={()=>setTheme(t=>t==='dark'?'light':'dark')}>{theme==='dark'?<Sun size={15}/>:<Moon size={15}/>}<span>{theme==='dark'?'Light':'Dark'}</span></button><span className={`connection-dot ${state.connected?'on':''}`}/><span className="connection-label">{state.connected?'Connected':'Disconnected'}</span><select aria-label="Engine source" value={driver} onChange={e=>setDriver(e.target.value as Driver)} disabled={frozen}><option value="demo">Demo engine</option><option value="live">Live TRex SDK</option></select><button className="button small" disabled={frozen} onClick={()=>connect()}><PlugZap size={14}/>{busy==='connect'?'Connecting…':state.connected?'Reconnect':'Connect'}</button></div></header>
-      <main>
-        <div className="title-row"><div><div className="eyebrow">{mode==='STL'?'STATELESS TRAFFIC GENERATOR':'ADVANCED STATEFUL TRAFFIC GENERATOR'}</div><h1>{section==='workspace'?(mode==='STL'?'Traffic configuration':'Model connections. Measure delivery.'):section==='results'?'Results & counters':section==='events'?'Session activity':'Engine & access'}</h1><p>{mode==='STL'?'Build traffic items. Compile streams. Inspect every port and packet group.':'Configure a bounded TCP request/response workload and inspect connection statistics.'}</p></div><div className="mode-badge"><span>{mode}</span><small>TRex {state.version}</small></div></div>
-        <div className={`source-banner ${state.driver==='demo'?'demo':'live'}`}><div>{state.driver==='demo'?<CircleHelp size={17}/>:<ShieldCheck size={17}/>}<strong>{state.driver==='demo'?'DEMO WORKSPACE':'LIVE ENGINE'}</strong><span>{state.driver==='demo'?'All counters and traffic in this workspace are synthetic. No packets leave the server.':state.live_enabled?'Live controls enabled · only acquired lab ports may transmit.':'Read-only connection · live traffic controls are locked on the backend.'}</span></div><span>{state.connected?state.engine:'Choose a source, then connect'}</span></div>
-        {error&&<div className="error" role="alert"><strong>Action unavailable</strong><span>{error}</span><button onClick={()=>setError('')}>Dismiss</button></div>}
-        <div className="metrics-band">{[
-          ['Tx throughput',compact(stats?.tx_bps?stats.tx_bps/1e6:stats?.tx_bps,' Mbps'),compact(stats?.tx_pps,' pps')],
-          ['Rx throughput',compact(stats?.rx_bps?stats.rx_bps/1e6:stats?.rx_bps,' Mbps'),compact(stats?.rx_pps,' pps')],
-          [mode==='STL'?'Mean latency':'Active flows',mode==='STL'?(stats?.latency_us==null?'—':`${stats.latency_us.toFixed(2)} µs`):compact(stats?.active_flows),mode==='STL'?'UDP latency groups':'Client-side TCP flows'],
-          ['Engine CPU',stats?`${stats.cpu.toFixed(1)}%`:'—',state.running?'Run in progress':state.connected?'Engine idle':'Awaiting connection']
-        ].map(([label,value,sub])=><div className="metric" key={label}><span>{label}</span><strong>{value}</strong><small>{sub}</small></div>)}</div>
+  const hydrated = useRef(false);
 
-        {(section==='workspace'||section==='system')&&<section className="ports panel"><div className="section-head"><div><span className="eyebrow">CHASSIS / PORT RESERVATION</span><h3>Test interfaces <small>{state.ports.length} ports</small></h3></div><div className="button-group"><button className="button" disabled={!writeable||frozen||!selected.length||owned} onClick={()=>act('acquire',{ports:selected})}><LockKeyhole size={14}/>{owned?'Ports acquired':mode==='ASTF'?'Acquire engine':'Acquire selected'}</button><button className="button ghost" disabled={!writeable||frozen||!state.owned.length} onClick={()=>{setDirty(true);act('release')}}><Unplug size={14}/>Release</button></div></div>
-          {!state.connected?<div className="ports-empty"><Cable size={24}/><span>Connect to inspect interfaces and reserve ports.</span></div>:<div className="port-grid" role="group" aria-label="Test port selection">{state.ports.map(port=><label className={`port ${selected.includes(port.id)?'selected':''} ${!port.link?'link-down':''}`} key={port.id}><div className="port-top"><input type="checkbox" checked={selected.includes(port.id)} disabled={frozen} onChange={()=>{setSelected(p=>p.includes(port.id)?p.filter(i=>i!==port.id):[...p,port.id].sort());setDirty(true);setArmed(false)}}/><strong>Port {port.id}</strong><span className={`link ${port.link?'up':''}`}>{port.link?'LINK UP':'NO LINK'}</span></div><div className="port-rate"><Cable size={22}/><span>{port.speed} <small>GbE</small></span></div><div className="port-details"><span>{port.pci}</span><span>{port.mac}</span>{port.source_ip&&<><span>IPv4 {port.source_ip} → {port.gateway}</span><span>Gateway MAC {port.gateway_mac??'unresolved'}</span></>}</div><div className={`port-state ${port.owned?'reserved':''}`}>{port.state}<span>{port.owned?'Owned by this session':'Not acquired'}</span></div></label>)}</div>}
-          <div className="section-foot"><span>{owned?'Ports reserved. Next: configure traffic items below, then Compile.':mode==='ASTF'?'ASTF reserves the whole engine. Select complete client/server pairs for this workload.':'Select linked lab ports, then acquire them. Existing ownership is never forced.'}</span><span>Only engine-configured test ports are shown</span></div>
-        </section>}
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem('trex-theme', theme);
+  }, [theme]);
 
-        {(section==='workspace'||section==='system')&&mode==='STL'&&<Protocols disabled={!writeable||frozen||!owned} live={state.driver==='live'} memberships={state.memberships??[]} act={(path,body)=>act(path,{...(body as object),ports:selected})}/>}
-        {section==='workspace'&&<section className="panel stream-list"><div className="section-head"><div><span className="eyebrow">TRAFFIC ITEMS / {entries.length} CONFIGURED</span><h3>{mode==='STL'?'Stream configuration':'Application templates'}</h3></div><div className="button-group"><button className="button" disabled={frozen||entries.length>=64} onClick={()=>addEntry()}><Plus size={14}/>Add {mode==='STL'?'stream':'template'}</button><button className="button" disabled={frozen||!entries.length} onClick={()=>addEntry(true)}><Copy size={14}/>Duplicate</button><button className="button ghost" disabled={frozen||entries.length<2} onClick={removeEntry}><Trash2 size={14}/>Remove</button></div></div><div className="table-scroll"><table className="data-table stream-config"><thead><tr><th>Enable</th><th>Traffic item</th><th>{mode==='STL'?'Tx port':'Scope'}</th><th>Protocol</th><th>Source → destination</th><th>{mode==='STL'?'Frame':'Payload'}</th><th>{mode==='STL'?'Rate':'CPS'}</th><th>{mode==='STL'?'PG ID':'Template group'}</th></tr></thead><tbody>{entries.map(entry=><Fragment key={entry.id}><tr className={entry.id===activeId?'selected-row':''}><td><input aria-label={`Enable ${entry.name}`} type="checkbox" checked={entry.enabled} disabled={frozen} onChange={()=>{setForm(p=>({...p,streams:p.streams?.map(e=>e.id===entry.id?{...e,enabled:!e.enabled}:e)}));markDraft()}}/></td><td><button className="stream-name" disabled={frozen} aria-expanded={entry.id===activeId&&editorOpen} onClick={()=>selectEntry(entry)}><span className="stream-number">{entry.id.toString().padStart(2,'0')}</span>{entry.name}<span className="edit-stream">Edit</span></button></td><td>{mode==='STL'?`P${entry.port}`:'Selected pairs'}</td><td><span className="protocol-tag">{entry.protocol}</span></td><td className="mono">{entry.src_ip} → {entry.dst_ip}:{entry.dst_port}</td><td>{mode==='STL'?entry.frame_size:entry.response_bytes} B</td><td>{mode==='STL'?`${entry.rate.toLocaleString()} ${entry.unit}`:entry.cps.toLocaleString()}</td><td className="mono">{mode==='STL'?entry.pg_id:`stream-${entry.id}`}</td></tr>{entry.id===activeId&&editorOpen&&<tr className="inline-editor-row"><td colSpan={8}>{streamEditor}</td></tr>}</Fragment>)}</tbody></table></div><div className="section-foot"><span>Select a traffic item to edit it directly beneath its row. Disabled rows are excluded from compilation.</span><span>{dirty?'Draft · compile required':'Compiled configuration'}</span></div></section>}
-        {section==='workspace'&&<div className="workspace-grid run-workspace"><div className="right-column"><Throughput state={state}/><section className="run-control panel"><div className="section-head"><div><span className="eyebrow">RUN CONTROL</span><h3>{state.running?'Test in progress':'Ready when you are'}</h3></div><span className={`status-tag ${state.running?'running':''}`}>{state.running?'RUNNING':'IDLE'}</span></div><div className="run-body"><div className="run-mode-switch" role="group" aria-label="Run mode"><button className={`button ${!form.continuous?'selected-mode':''}`} aria-pressed={!form.continuous} disabled={frozen} onClick={()=>edit('continuous',false)}>Timed</button><button className={`button ${form.continuous?'selected-mode':''}`} aria-pressed={!!form.continuous} disabled={frozen} onClick={()=>edit('continuous',true)}>Continuous</button>{!form.continuous&&<Field label="Duration (seconds)"><input type="number" min="1" max="300" value={form.duration} disabled={frozen} onChange={e=>edit('duration',+e.target.value)}/></Field>}</div>{form.continuous&&<p className="continuous-note">Runs until Stop. Closing this browser does not stop traffic; shutting down the backend does.</p>}<div className="workflow-status">{state.running?'Test running. Stop is available below.':!state.connected?'1. Connect to the engine.':!owned?'1. Select and acquire the test ports.':dirty||!state.profile?'2. Configure traffic items, then click Compile.':!armed?'3. Tick the confirmation below to enable Start.':'4. Start the test when ready.'}</div><div className="run-summary"><span>Selected ports</span><strong>{selected.length?selected.map(p=>`P${p}`).join(' + '):'None'}</strong><span>Run mode</span><strong>{form.continuous?'Continuous · until Stop':`${form.duration} seconds`}</strong><span>Configuration</span><strong>{dirty?'Draft':'Compiled'}</strong></div><div className="progress-track"><div style={{width:`${Math.min(100,(state.profile?.continuous?(state.running?1:0):((state.elapsed??0)/(state.profile?.duration??1)))*100)}%`}}/></div><label className="arm-check"><input type="checkbox" checked={armed} disabled={!ready||state.running} onChange={e=>setArmed(e.target.checked)}/><span>{state.driver==='demo'?'Arm this synthetic demo run':'I confirm these are isolated, authorized lab test ports'}</span></label><div className="run-buttons"><button className="button start" disabled={!ready||!armed||state.running||!!busy} onClick={()=>setConfirm(true)}><Play size={16}/>Start {mode} run</button><button className="button stop" disabled={!state.running||!!busy} onClick={()=>act('stop')}><Square size={14}/>Stop run</button></div><p className="run-result">{state.last_result}</p>{state.driver==='live'&&!state.live_enabled&&<div className="locked"><LockKeyhole size={15}/>Live writes are locked in backend configuration.</div>}</div></section></div></div>}
+  const hydrateFromSnapshot = useCallback((s: Snapshot) => {
+    setState(s);
+    setConnError('');
+    if (!hydrated.current) {
+      hydrated.current = true;
+      setMode(s.mode);
+      setDriver(s.driver);
+      if (s.profile) {
+        const streams = s.profile.streams?.length ? s.profile.streams : seedStreams(s.mode);
+        setDraft({
+          duration: s.profile.duration ?? DEFAULT_PACKET.duration,
+          continuous: Boolean(s.profile.continuous),
+          streams,
+        });
+        setActiveId(streams[0]?.id ?? 1);
+        setSelected(s.profile.ports ?? [0, 1]);
+        setDirty(!s.profile.streams?.length);
+      } else {
+        const streams = seedStreams(s.mode);
+        setDraft({
+          duration: DEFAULT_PACKET.duration,
+          continuous: false,
+          streams,
+        });
+        setActiveId(streams[0]?.id ?? 1);
+        if (s.ports.length > 0) {
+          const linked = s.ports.filter((p) => p.link).map((p) => p.id);
+          if (linked.length > 0) setSelected(linked);
+        }
+      }
+      setInitializing(false);
+    }
+  }, []);
 
-        {(section==='workspace'||section==='results')&&<Statistics ports={state.port_stats??[]} streams={state.stream_stats??[]} mode={state.mode} source={state.driver}/>}
-        {section==='results'&&<><Throughput state={state}/><section className="panel counters"><div className="section-head"><h3>Session counters</h3><button className="button" disabled={!state.connected||!!busy} onClick={exportResult}><Download size={15}/>Export JSON report</button></div><div className="counter-grid"><div><span>Transmitted packets</span><strong>{stats?.tx_packets.toLocaleString()??'—'}</strong></div><div><span>Received packets</span><strong>{stats?.rx_packets.toLocaleString()??'—'}</strong></div><div><span>Counter difference</span><strong>{stats?Math.max(0,stats.tx_packets-stats.rx_packets).toLocaleString():'—'}</strong><small>Not a loss verdict without a verified loopback topology.</small></div></div><details><summary>Raw engine counters</summary><pre>{JSON.stringify(state.raw,null,2)}</pre></details></section></>}
-        {(section==='events'||section==='workspace')&&<section className="event-panel panel"><div className="section-head"><div><span className="eyebrow">SESSION JOURNAL</span><h3>Activity</h3></div><button className="button ghost" disabled={!state.connected||!!busy} onClick={exportResult}><Download size={14}/>Export report</button></div>{state.events.length?<div className="events">{state.events.slice(0,section==='workspace'?5:80).map(e=><div className={`event ${e.level}`} key={e.id}><span className="event-time">{clock(e.time)}</span><span className="event-mark"/><span>{e.text}</span></div>)}</div>:<div className="event-empty">Connection, ownership and run actions are recorded here.</div>}</section>}
-        {section==='system'&&<section className="system-info panel"><div className="section-head"><h3>Connection & operating model</h3></div><dl><dt>Frontend access</dt><dd>Loopback through SSH tunnel · not exposed on WAN</dd><dt>TRex API</dt><dd>Python SDK → localhost:4501 / 4500</dd><dt>STL / ASTF</dt><dd>Both workspaces supported; the live engine must already run in the selected mode.</dd><dt>Engine lifecycle</dt><dd>The GUI does not start TRex, bind NICs, stop firewalld or reboot the host.</dd><dt>Ownership</dt><dd>Acquire without force; stop/release only the current session.</dd><dt>Reports</dt><dd>JSON snapshots identify demo vs live and include raw counters.</dd><dt>First release</dt><dd>Multiple IPv4 STL streams with PG IDs; multiple ASTF templates with template groups. PCAP, EMU and IPv6 builders are not yet implemented.</dd></dl></section>}
-        <footer><span><span className={`connection-dot ${state.connected?'on':''}`}/>{state.connected?`${state.mode} · ${state.driver==='demo'?'synthetic source':'live SDK'}`:'No engine connected'}</span><span>TRex Workbench 0.2 · Single-operator workspace</span></footer>
-      </main>
+  const pollState = useCallback(async () => {
+    try {
+      const s = await request<Snapshot>('state');
+      hydrateFromSnapshot(s);
+    } catch (e) {
+      setConnError((e as Error).message || 'Cannot reach Workbench API');
+      setInitializing(false);
+    }
+  }, [hydrateFromSnapshot]);
+
+  useEffect(() => {
+    let active = true;
+    const run = () => {
+      request<Snapshot>('state')
+        .then((s) => {
+          if (active) hydrateFromSnapshot(s);
+        })
+        .catch((e) => {
+          if (active) {
+            setConnError((e as Error).message || 'Cannot reach Workbench API');
+            setInitializing(false);
+          }
+        });
+    };
+    run();
+    const timer = window.setInterval(run, 2000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [hydrateFromSnapshot]);
+
+  const limits = state.limits ?? { pps: 100000, mbps: 100, percent: 1, duration: 300 };
+  const writeable = state.connected && (state.driver === 'demo' || state.live_enabled);
+  const owned = selected.length > 0 && selected.every((p) => state.owned.includes(p));
+  const frozen = initializing || state.running || Boolean(busy);
+  const enabledCount = useMemo(
+    () => draft.streams.filter((s) => s.enabled).length,
+    [draft.streams],
+  );
+
+  const validationIssues = useMemo(
+    () =>
+      validateProfile({
+        mode,
+        streams: draft.streams,
+        selectedPorts: selected,
+        ports: state.ports,
+        duration: draft.duration,
+        continuous: draft.continuous,
+        limits,
+      }),
+    [mode, draft.streams, selected, state.ports, draft.duration, draft.continuous, limits],
+  );
+
+  const ready =
+    writeable && owned && !dirty && Boolean(state.profile) && validationIssues.length === 0;
+
+  function markDraft() {
+    setDirty(true);
+    setArmed(false);
+  }
+
+  async function act(path: string, body: unknown = {}, label = path): Promise<Snapshot | undefined> {
+    setBusy(label);
+    setActionError('');
+    try {
+      const result = await request<Snapshot>(path, body);
+      setState(result);
+      setConnError('');
+      return result;
+    } catch (e) {
+      setActionError((e as Error).message);
+      return undefined;
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function handleConnect(nextMode: Mode = mode) {
+    const result = await act('connect', { driver, mode: nextMode }, 'connect');
+    if (result) {
+      setMode(nextMode);
+      setDirty(true);
+      setArmed(false);
+      const linked = result.ports.filter((p) => p.link).map((p) => p.id);
+      if (linked.length > 0) setSelected(linked);
+    }
+  }
+
+  async function handleChangeMode(next: Mode) {
+    if (frozen || next === mode) return;
+    setMode(next);
+    const nextDraft = makeInitialDraft(next);
+    setDraft(nextDraft);
+    setActiveId(nextDraft.streams[0]?.id ?? 1);
+    setEditorOpen(true);
+    setDirty(true);
+    setArmed(false);
+    if (state.connected) {
+      await handleConnect(next);
+    }
+  }
+
+  function handleTogglePort(portId: number) {
+    setSelected((prev) =>
+      prev.includes(portId)
+        ? prev.filter((id) => id !== portId)
+        : [...prev, portId].sort((a, b) => a - b),
+    );
+    markDraft();
+  }
+
+  function handleSelectLinked() {
+    const linked = state.ports.filter((p) => p.link).map((p) => p.id);
+    if (linked.length > 0) {
+      setSelected(linked);
+      markDraft();
+    }
+  }
+
+  function handleSelectRow(entry: Stream) {
+    setEditorOpen((wasOpen) => (entry.id === activeId ? !wasOpen : true));
+    setActiveId(entry.id);
+  }
+
+  function handleToggleEnable(id: number) {
+    setDraft((prev) => ({
+      ...prev,
+      streams: prev.streams.map((s) => (s.id === id ? { ...s, enabled: !s.enabled } : s)),
+    }));
+    markDraft();
+  }
+
+  function handleAddStream() {
+    const existing = draft.streams;
+    const id = Math.max(0, ...existing.map((s) => s.id)) + 1;
+    const base = seedStreams(mode)[0];
+    const defaultPort = selected[0] ?? state.ports.find((p) => p.link)?.id ?? 0;
+    const entry: Stream = {
+      ...base,
+      id,
+      port: defaultPort,
+      pg_id: Math.max(1000, ...existing.map((s) => s.pg_id)) + 1,
+      name: `${mode === 'STL' ? 'Stream' : 'Application'} ${id}`,
+      dst_port:
+        mode === 'ASTF' ? Math.max(79, ...existing.map((s) => s.dst_port)) + 1 : base.dst_port,
+    };
+    setDraft((prev) => ({ ...prev, streams: [...prev.streams, entry] }));
+    setActiveId(id);
+    setEditorOpen(true);
+    markDraft();
+  }
+
+  function handleDuplicateStream(sourceId?: number) {
+    const existing = draft.streams;
+    const id = Math.max(0, ...existing.map((s) => s.id)) + 1;
+    const source =
+      existing.find((s) => s.id === (sourceId ?? activeId)) ?? existing[0] ?? seedStreams(mode)[0];
+    const entry: Stream = {
+      ...source,
+      id,
+      pg_id: Math.max(1000, ...existing.map((s) => s.pg_id)) + 1,
+      name: `${source.name} (copy)`,
+      dst_port:
+        mode === 'ASTF' ? Math.max(79, ...existing.map((s) => s.dst_port)) + 1 : source.dst_port,
+    };
+    setDraft((prev) => ({ ...prev, streams: [...prev.streams, entry] }));
+    setActiveId(id);
+    setEditorOpen(true);
+    markDraft();
+  }
+
+  function handleRemoveStream(id: number) {
+    if (draft.streams.length < 2) return;
+    const next = draft.streams.filter((s) => s.id !== id);
+    setDraft((prev) => ({ ...prev, streams: next }));
+    if (activeId === id) {
+      setActiveId(next[0]?.id ?? 0);
+      setEditorOpen(false);
+    }
+    markDraft();
+  }
+
+  function handleUpdateStream<K extends keyof Stream>(id: number, key: K, value: Stream[K]) {
+    setDraft((prev) => ({
+      ...prev,
+      streams: prev.streams.map((s) => (s.id === id ? { ...s, [key]: value } : s)),
+    }));
+    markDraft();
+  }
+
+  async function handleCompile() {
+    const payload = profileToPayload(mode, draft, selected);
+    const result = await act('profile', payload, 'apply');
+    if (result) {
+      setDirty(false);
+    }
+  }
+
+  async function handleStart() {
+    setConfirmOpen(false);
+    const result = await act('start', { confirmation: 'START' }, 'start');
+    if (result) {
+      setArmed(false);
+    }
+  }
+
+  async function handleExportReport() {
+    setBusy('export');
+    setActionError('');
+    try {
+      const data = await request<{ url: string }>('report', {});
+      const anchor = document.createElement('a');
+      anchor.href = data.url;
+      anchor.download = '';
+      anchor.click();
+    } catch (e) {
+      setActionError((e as Error).message);
+    } finally {
+      setBusy('');
+    }
+  }
+
+  function handleLoadProfile(file?: File) {
+    if (!file) return;
+    if (file.size > 65536) {
+      setActionError('Profile file must be below 64 KB');
+      return;
+    }
+    file.text().then((text) => {
+      try {
+        const doc = JSON.parse(text);
+        const candidate = doc.profile ?? doc;
+        for (const key of Object.keys(DEFAULT_PACKET) as (keyof Packet)[]) {
+          if (key === 'ports' || key === 'vlan') continue;
+          if (typeof candidate[key] !== typeof DEFAULT_PACKET[key]) {
+            throw new Error(`Invalid ${key}`);
+          }
+        }
+        if (
+          !Array.isArray(candidate.ports) ||
+          candidate.ports.some((v: unknown) => !Number.isInteger(v))
+        ) {
+          throw new Error('Invalid ports');
+        }
+        const streams: Stream[] = candidate.streams?.length
+          ? candidate.streams
+          : [
+              {
+                ...candidate,
+                id: 1,
+                pg_id: 1001,
+                port: candidate.ports[0] ?? 0,
+                enabled: true,
+              },
+            ];
+        if (
+          streams.length > 64 ||
+          streams.some(
+            (s) =>
+              !Number.isInteger(s.id) ||
+              !Number.isInteger(s.pg_id) ||
+              !Number.isInteger(s.port),
+          )
+        ) {
+          throw new Error('Invalid stream list');
+        }
+        setDraft({
+          duration: candidate.duration ?? DEFAULT_PACKET.duration,
+          continuous: Boolean(candidate.continuous),
+          streams,
+        });
+        setActiveId(streams[0].id);
+        setEditorOpen(true);
+        setSelected(candidate.ports);
+        setDirty(true);
+        setArmed(false);
+        setActionError('');
+      } catch (e) {
+        setActionError(`Cannot load profile: ${(e as Error).message}`);
+      }
+    });
+  }
+
+  function handleExportProfile() {
+    downloadJson(
+      { mode, profile: profileToPayload(mode, draft, selected) },
+      `trex-${mode.toLowerCase()}-profile.json`,
+    );
+  }
+
+  return (
+    <div className="shell">
+      <Sidebar
+        section={section}
+        mode={mode}
+        state={state}
+        frozen={frozen}
+        mobileOpen={mobileNavOpen}
+        onSelectSection={setSection}
+        onChangeMode={handleChangeMode}
+        onCloseMobile={() => setMobileNavOpen(false)}
+      />
+
+      <div className="main-col">
+        <TopBar
+          section={section}
+          mode={mode}
+          driver={driver}
+          state={state}
+          theme={theme}
+          frozen={frozen}
+          busy={busy}
+          onDriverChange={setDriver}
+          onConnect={() => void handleConnect()}
+          onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+          onOpenMobileMenu={() => setMobileNavOpen(true)}
+        />
+
+        {(section === 'workspace' || section === 'results') && (
+          <StatusStrip
+            mode={mode}
+            state={state}
+            dirty={dirty}
+            ready={ready}
+            armed={armed}
+            owned={owned}
+            writeable={writeable}
+            frozen={frozen}
+            busy={busy}
+            enabledCount={enabledCount}
+            validationCount={validationIssues.length}
+            continuous={draft.continuous}
+            duration={draft.duration}
+            onCompile={() => void handleCompile()}
+            onRequestStart={() => setConfirmOpen(true)}
+            onStop={() => void act('stop')}
+          />
+        )}
+
+        <main className="workspace-body">
+          {connError && (
+            <div className="alert-banner alert-conn" role="alert">
+              <WifiOff size={15} aria-hidden="true" />
+              <div className="alert-copy">
+                <strong>Backend unreachable</strong>
+                <span>{connError}</span>
+              </div>
+              <button
+                type="button"
+                className="button tiny"
+                onClick={() => void pollState()}
+              >
+                <RefreshCw size={12} aria-hidden="true" />
+                <span>Retry</span>
+              </button>
+            </div>
+          )}
+
+          {actionError && (
+            <div className="alert-banner alert-error" role="alert">
+              <AlertCircle size={15} aria-hidden="true" />
+              <div className="alert-copy">
+                <strong>Action unavailable</strong>
+                <span>{actionError}</span>
+              </div>
+              <button
+                type="button"
+                className="icon-button tiny"
+                aria-label="Dismiss error"
+                onClick={() => setActionError('')}
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </div>
+          )}
+
+          {(section === 'workspace' || section === 'system') && (
+            <PortGrid
+              mode={mode}
+              connected={state.connected}
+              ports={state.ports}
+              selected={selected}
+              owned={state.owned}
+              allSelectedOwned={owned}
+              writeable={writeable}
+              frozen={frozen}
+              busy={busy}
+              onTogglePort={handleTogglePort}
+              onSelectLinked={handleSelectLinked}
+              onAcquire={() => void act('acquire', { ports: selected }, 'acquire')}
+              onRelease={() => {
+                setDirty(true);
+                setArmed(false);
+                void act('release', {}, 'release');
+              }}
+            />
+          )}
+
+          {(section === 'workspace' || section === 'system') && mode === 'STL' && (
+            <Protocols
+              disabled={!writeable || frozen || !owned}
+              live={state.driver === 'live'}
+              selectedPorts={selected}
+              memberships={state.memberships ?? []}
+              busy={busy}
+              onResolveArp={() => act('arp', { ports: selected }, 'arp')}
+              onJoinIgmp={(body) => act('igmp/join', { ...body, ports: selected }, 'igmp/join')}
+              onLeaveIgmp={({ group, ports }) =>
+                act('igmp/leave', { group, ports: ports ?? selected }, 'igmp/leave')
+              }
+            />
+          )}
+
+          {section === 'workspace' && (
+            <>
+              <TrafficTable
+                mode={mode}
+                streams={draft.streams}
+                activeId={activeId}
+                editorOpen={editorOpen}
+                ports={state.ports}
+                selectedPorts={selected}
+                limits={limits}
+                dirty={dirty}
+                writeable={writeable}
+                owned={owned}
+                frozen={frozen}
+                busy={busy}
+                issues={validationIssues}
+                onSelectRow={handleSelectRow}
+                onToggleEnable={handleToggleEnable}
+                onAdd={handleAddStream}
+                onDuplicate={handleDuplicateStream}
+                onRemove={handleRemoveStream}
+                onUpdateStream={handleUpdateStream}
+                onCompile={() => void handleCompile()}
+                onLoadProfile={handleLoadProfile}
+                onExportProfile={handleExportProfile}
+              />
+
+              <div className="two-col-grid">
+                <ThroughputChart state={state} />
+                <RunControl
+                  mode={mode}
+                  state={state}
+                  selectedPorts={selected}
+                  duration={draft.duration}
+                  continuous={draft.continuous}
+                  limits={limits}
+                  dirty={dirty}
+                  owned={owned}
+                  ready={ready}
+                  armed={armed}
+                  frozen={frozen}
+                  busy={busy}
+                  validationCount={validationIssues.length}
+                  onChangeContinuous={(continuous) => {
+                    setDraft((p) => ({ ...p, continuous }));
+                    markDraft();
+                  }}
+                  onChangeDuration={(duration) => {
+                    setDraft((p) => ({ ...p, duration }));
+                    markDraft();
+                  }}
+                  onChangeArmed={setArmed}
+                  onRequestStart={() => setConfirmOpen(true)}
+                  onStop={() => void act('stop')}
+                />
+              </div>
+            </>
+          )}
+
+          {(section === 'workspace' || section === 'results') && (
+            <Statistics
+              ports={state.port_stats ?? []}
+              streams={state.stream_stats ?? []}
+              mode={state.mode}
+              source={state.driver}
+            />
+          )}
+
+          {section === 'results' && (
+            <>
+              <ThroughputChart state={state} />
+              <SessionCounters
+                state={state}
+                busy={busy}
+                onExportReport={() => void handleExportReport()}
+              />
+            </>
+          )}
+
+          {(section === 'workspace' || section === 'events') && (
+            <EventLog
+              events={state.events}
+              connected={state.connected}
+              busy={busy}
+              compact={section === 'workspace'}
+              onExportReport={() => void handleExportReport()}
+            />
+          )}
+
+          {section === 'system' && <SystemInfo state={state} />}
+
+          <footer className="app-footer">
+            <span>
+              <span className={`status-dot ${state.connected ? 'on' : ''}`} aria-hidden="true" />
+              {state.connected
+                ? `${state.mode} · ${state.driver === 'demo' ? 'Synthetic demo source' : 'Live TRex SDK'}`
+                : 'No engine connected'}
+            </span>
+            <span>TRex Workbench 0.2 · Single-operator instrument workspace</span>
+          </footer>
+        </main>
+      </div>
+
+      {confirmOpen && (
+        <StartConfirmModal
+          mode={mode}
+          driver={state.driver}
+          selectedPorts={selected}
+          enabledCount={enabledCount}
+          continuous={draft.continuous}
+          duration={draft.duration}
+          onCancel={() => setConfirmOpen(false)}
+          onConfirm={() => void handleStart()}
+        />
+      )}
     </div>
-    {confirm&&<div className="modal-backdrop"><div className="modal" role="dialog" aria-modal="true" aria-labelledby="start-title"><div className="eyebrow">{form.continuous?'CONFIRM CONTINUOUS RUN':'CONFIRM TIMED RUN'}</div><h2 id="start-title">Start {mode} {state.driver==='demo'?'demo':'live traffic'}?</h2><p>{state.driver==='demo'?'This will generate synthetic results only.':'This will transmit real packets on your acquired lab interfaces.'}</p><div className="confirm-spec"><span>Ports {selected.join(', ')}</span><span>{`${entries.filter(e=>e.enabled).length} enabled ${mode==='STL'?'streams':'templates'}`}</span><span>{form.continuous?'Continuous · no automatic duration stop':`${form.duration} second limit`}</span></div><p className="muted">{state.driver==='demo'?'Demo counters must not be used as hardware benchmark results.':'Check the connected DUT, destination addresses and lab isolation before proceeding.'}</p><div className="button-group"><button className="button" onClick={()=>setConfirm(false)}>Cancel</button><button className="button start" onClick={start}><Play size={15}/>Start run</button></div></div></div>}
-  </div>;
+  );
 }

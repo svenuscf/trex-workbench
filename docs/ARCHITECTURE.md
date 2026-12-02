@@ -4,9 +4,11 @@ The browser sends same-origin JSON requests to FastAPI. A process-wide `Bench` o
 
 ## Source map
 
-- `frontend/src/App.tsx`: workspace state, traffic-item table, inline editor, run controls and journal.
-- `frontend/src/Statistics.tsx`: port and stream/template measurements and raw inspection.
-- `frontend/src/Protocols.tsx`: collapsed ARP/IGMPv2 controls.
+- `frontend/src/App.tsx`: top-level session hydration, polling, action orchestration and single-source-of-truth draft state.
+- `frontend/src/types.ts`, `api.ts`, `validation.ts`: domain models, API client, L1/L2 rate estimators and pre-compile client-side validators.
+- `frontend/src/components/`: modular UI panels (`Sidebar`, `TopBar`, `StatusStrip`, `PortGrid`, `Protocols`, `TrafficTable`, `StreamEditor`, `ThroughputChart`, `RunControl`, `Statistics`, `EventLog`, `SystemInfo`, `StartConfirmModal`).
+- `frontend/src/styles/`: unified design tokens (`tokens.css`) and instrument layout/responsive rules (`workbench.css`).
+- `frontend/e2e/workbench.spec.ts`: Playwright browser tests running against an isolated loopback demo backend.
 - `backend/app.py`: validation, session ownership, compilation, run lifecycle, HTTP API and background protocol scheduling.
 - `backend/traffic.py`: SDK STL/ASTF profile construction and counter normalization.
 - `backend/protocols.py`: IGMPv2 report/leave wire format and packet submission.

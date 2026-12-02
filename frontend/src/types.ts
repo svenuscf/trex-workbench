@@ -1,0 +1,156 @@
+export type Mode = 'STL' | 'ASTF';
+export type Driver = 'demo' | 'live';
+export type Section = 'workspace' | 'results' | 'events' | 'system';
+export type RateUnit = 'pps' | 'mbps' | 'percent';
+export type L4Protocol = 'UDP' | 'TCP';
+export type Theme = 'dark' | 'light';
+
+export interface Port {
+  id: number;
+  name: string;
+  pci: string;
+  mac: string;
+  link: boolean;
+  speed: number;
+  owned: boolean;
+  state: string;
+  source_ip?: string | null;
+  gateway?: string | null;
+  gateway_mac?: string | null;
+}
+
+export interface Packet {
+  name: string;
+  ports: number[];
+  protocol: L4Protocol;
+  src_ip: string;
+  dst_ip: string;
+  src_port: number;
+  dst_port: number;
+  frame_size: number;
+  vlan: number | null;
+  flows: number;
+  rate: number;
+  unit: RateUnit;
+  duration: number;
+  latency: boolean;
+  cps: number;
+  response_bytes: number;
+}
+
+export interface Stream extends Packet {
+  id: number;
+  port: number;
+  pg_id: number;
+  enabled: boolean;
+}
+
+export interface Profile extends Packet {
+  continuous?: boolean;
+  streams?: Stream[];
+}
+
+export interface Metrics {
+  tx_pps: number;
+  rx_pps: number;
+  tx_bps: number;
+  rx_bps: number;
+  tx_packets: number;
+  rx_packets: number;
+  cpu: number;
+  latency_us: number | null;
+  active_flows: number;
+}
+
+export interface HistoryPoint {
+  time: number;
+  tx: number;
+  rx: number;
+}
+
+export interface EventItem {
+  id: string;
+  time: number;
+  text: string;
+  level: string;
+}
+
+export interface Membership {
+  port: number;
+  group: string;
+  source: string;
+  reports: number;
+  last_sent: number;
+  expires: number;
+  interval?: number;
+}
+
+export interface Counter {
+  port?: number | null;
+  id?: number;
+  name?: string;
+  pg_id?: number | null;
+  stream_id?: number | null;
+  tg_name?: string | null;
+  state?: string;
+  link?: boolean;
+  available?: boolean;
+  tx_pps?: number | null;
+  rx_pps?: number | null;
+  tx_bps?: number | null;
+  rx_bps?: number | null;
+  tx_packets?: number | null;
+  rx_packets?: number | null;
+  latency_us?: number | null;
+  jitter_us?: number | null;
+  active_flows?: number | null;
+  tx_errors?: number | null;
+  rx_errors?: number | null;
+  rx_by_port?: Record<string, number>;
+  latency_errors?: Record<string, number>;
+  raw?: unknown;
+}
+
+export interface Limits {
+  pps: number;
+  mbps: number;
+  percent: number;
+  duration: number;
+}
+
+export interface Snapshot {
+  connected: boolean;
+  driver: Driver;
+  mode: Mode;
+  live_enabled: boolean;
+  engine: string;
+  version: string;
+  running: boolean;
+  ports: Port[];
+  owned: number[];
+  profile: Profile | null;
+  metrics: Metrics | null;
+  history: HistoryPoint[];
+  events: EventItem[];
+  last_result: string;
+  elapsed?: number;
+  raw: unknown;
+  sample_time: number;
+  port_stats: Counter[];
+  stream_stats: Counter[];
+  memberships?: Membership[];
+  limits?: Limits;
+}
+
+export interface ProfileDraft {
+  duration: number;
+  continuous: boolean;
+  streams: Stream[];
+}
+
+export interface ValidationIssue {
+  id: string;
+  streamId?: number;
+  field?: string;
+  message: string;
+}
