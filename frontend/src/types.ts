@@ -71,7 +71,12 @@ export interface Metrics {
   rx_packets: number;
   cpu: number;
   latency_us: number | null;
+  cps?: number | null;
   active_flows: number;
+  established_flows?: number | null;
+  sessions_opened?: number | null;
+  sessions_closed?: number | null;
+  session_drops?: number | null;
 }
 
 export interface HistoryPoint {
@@ -138,7 +143,13 @@ export interface Counter {
   jitter_us?: number | null;
   latency_min_us?: number | null;
   latency_max_us?: number | null;
+  cps?: number | null;
   active_flows?: number | null;
+  established_flows?: number | null;
+  sessions_opened?: number | null;
+  sessions_closed?: number | null;
+  session_drops?: number | null;
+  retransmits?: number | null;
   tx_errors?: number | null;
   rx_errors?: number | null;
   rx_by_port?: Record<string, number>;

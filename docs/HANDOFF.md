@@ -31,6 +31,8 @@ The operator's installation was left idle with no IGMP schedule. Public-source p
 6. ARP preparation only covers configured port IPs. VM-generated hosts require proper return paths or emulation.
 7. IGMP reports currently provide packet generation only: no query-response timing, suppression or verified DUT group state.
 8. One tested v3.08 binary crashed before NIC initialization with `--arp-refresh-period 0`; do not blindly add that option as a workaround. Engine startup is outside this app.
+9. On live TRex v3.08 ASTF, `is_traffic_active()` without explicit `ports=[...]` raises `action requires at least one port` when no ports are owned yet, and `get_stats()['latency']` returns `[]` (a list) rather than `{}`. Always pass explicit visible port IDs and guard `isinstance(latency, dict)`.
+10. On live TRex v3.08 ASTF, `load_profile()` uploads the profile without populating the client's `tg_names_dict`, and `get_tg_names()` returns `[]` until `start()` activates the profile. Always call `get_tg_names()` first and only query `get_traffic_tg_stats()` for names present in `get_tg_names()`; call `clear_profile()` before re-loading a profile.
 
 ## Suggested next work
 

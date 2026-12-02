@@ -264,6 +264,7 @@ class Bench:
         self.history: list[dict] = []
         self.stream_map: list[dict] = []
         self.demo_counts: dict[int, float] = {}
+        self.astf_prev_tg: dict[str, tuple[float, float]] = {}
         self.memberships: dict[tuple, dict] = {}
         self.arp_schedules: dict[int, dict] = {}
 
@@ -340,6 +341,7 @@ class Bench:
         self.packets = 0
         self.stream_map = []
         self.demo_counts = {}
+        self.astf_prev_tg = {}
         self.started = 0
         self.last_result = "No test run in this session"
         self.previous_tick = time.monotonic()
@@ -674,6 +676,16 @@ class Bench:
                     del self.arp_schedules[port]
                     self.event(f"Periodic ARP stopped on P{port}: {exc}", "error")
 
+    def _astf_active(self, port_ids: list[int] | None = None) -> bool:
+        """ASTFClient.is_traffic_active() with ports=None fails when no ports are owned."""
+        ids = port_ids if port_ids is not None else [p["id"] for p in self.ports()]
+        if not ids:
+            return False
+        try:
+            return bool(self.client.is_traffic_active(ports=ids))
+        except TypeError:
+            return bool(self.client.is_traffic_active())
+
     def apply(self, profile: Profile):
         from .traffic import compile_stl, compile_astf, stream_id, port_pg_ids
         self.require(True)
@@ -758,10 +770,16 @@ class Bench:
                     row["stream_id"] = stream_id(ids)
             else:
                 compiled = compile_astf(entries)
-                if self.client.is_traffic_active():
+                if self._astf_active(targets):
                     raise HTTPException(409, "Stop existing ASTF traffic before compiling")
                 self.profile = None
                 self.stream_map = []
+                self.astf_prev_tg = {}
+                if hasattr(self.client, "clear_profile"):
+                    try:
+                        self.client.clear_profile()
+                    except Exception:
+                        pass
                 self.client.load_profile(compiled)
         else:
             counts = {}
@@ -788,7 +806,7 @@ class Bench:
         if any(not links.get(p) for p in self.profile.ports):
             raise HTTPException(409, "A selected port lost its link")
         if self.driver == "live":
-            active = self.client.get_active_ports() if self.mode == "STL" else self.client.is_traffic_active()
+            active = self.client.get_active_ports() if self.mode == "STL" else self._astf_active(self.profile.ports)
             if (set(active) & set(self.profile.ports)) if self.mode == "STL" else active:
                 raise HTTPException(409, "Selected engine/ports already have active traffic")
             if self.mode == "STL":
@@ -806,6 +824,7 @@ class Bench:
         self.running = True
         self.started = self.previous_tick = time.monotonic()
         self.demo_counts = {}
+        self.astf_prev_tg = {}
         self.last_result = "Running"
         self.event("Started continuous run; Stop ends traffic" if self.profile.continuous else f"Started bounded {self.profile.duration}s run", "run")
         if self.mode == "STL" and self.profile.continuous and self.profile.arp_keepalive:
@@ -875,6 +894,10 @@ class Bench:
                 drop_count = max(0, count - rx_count)
                 rx_current = current * .999
                 mean_lat = 14.2 + entry.id * .3 if count > 0 and row["latency"] else None
+                astf_cps = (entry.cps * (1 + .02 * math.sin(elapsed * 2 + entry.id))) if (self.running and self.mode == "ASTF") else 0.0
+                astf_holding = min(entry.flows, int(entry.cps * 2)) if (self.running and self.mode == "ASTF") else 0
+                astf_opened = int(entry.cps * eff_elapsed) if (self.mode == "ASTF" and (self.running or self.started > 0)) else 0
+                astf_closed = max(0, astf_opened - astf_holding) if self.mode == "ASTF" else 0
                 stream_stats.append(row | {"available": True, "tx_pps": current, "rx_pps": rx_current,
                     "tx_bps": current * (entry.frame_size + 20) * 8, "rx_bps": rx_current * (entry.frame_size + 20) * 8,
                     "tx_packets": count, "rx_packets": rx_count,
@@ -886,7 +909,13 @@ class Bench:
                     "jitter_us": .6 if mean_lat is not None else None,
                     "latency_min_us": round(mean_lat - 2.1, 1) if mean_lat is not None else None,
                     "latency_max_us": round(mean_lat + 6.4, 1) if mean_lat is not None else None,
-                    "active_flows": min(entry.flows, entry.cps * 2) if self.running and self.mode == "ASTF" else 0,
+                    "cps": astf_cps if self.mode == "ASTF" else None,
+                    "active_flows": astf_holding if self.mode == "ASTF" else 0,
+                    "established_flows": int(astf_holding * .95) if self.mode == "ASTF" else None,
+                    "sessions_opened": astf_opened if self.mode == "ASTF" else None,
+                    "sessions_closed": astf_closed if self.mode == "ASTF" else None,
+                    "session_drops": 0 if self.mode == "ASTF" else None,
+                    "retransmits": 0 if self.mode == "ASTF" else None,
                     "latency_errors": {"dropped": drop_count, "out_of_order": 0, "dup": 0} if row["latency"] else {},
                     "raw": {"source": "synthetic"}})
             if self.running and all_bursts_done:
@@ -900,6 +929,14 @@ class Bench:
                     row["rx_bps"] = 0
             metrics = {key: sum(row[key] for row in stream_stats) for key in
                        ("tx_pps", "rx_pps", "tx_bps", "rx_bps", "tx_packets", "rx_packets", "active_flows")}
+            if self.mode == "ASTF":
+                metrics.update(
+                    cps=sum(row["cps"] or 0.0 for row in stream_stats),
+                    established_flows=sum(row["established_flows"] or 0 for row in stream_stats),
+                    sessions_opened=sum(row["sessions_opened"] or 0 for row in stream_stats),
+                    sessions_closed=sum(row["sessions_closed"] or 0 for row in stream_stats),
+                    session_drops=sum(row["session_drops"] or 0 for row in stream_stats),
+                )
             lat = [row["latency_us"] for row in stream_stats if row["latency_us"] is not None]
             metrics.update(cpu=min(95.0, 3.4 + (metrics["tx_bps"] / 2e10) * 62.0),
                            latency_us=sum(lat) / len(lat) if lat else None)
@@ -913,16 +950,33 @@ class Bench:
                     "tx_errors": 0, "rx_errors": 0})
         else:
             # SDK defaults to acquired ports; read-only sessions own none.
-            raw = self.client.get_stats(ports=[port["id"] for port in ports])
+            port_ids = [port["id"] for port in ports]
+            raw = self.client.get_stats(ports=port_ids)
             total, glob = raw.get("total", {}), raw.get("global", {})
             latency = raw.get("latency", {})
-            latency_values = [v.get("latency", {}).get("average") for v in latency.values() if isinstance(v, dict)]
+            latency_values = [
+                v.get("latency", {}).get("average")
+                for v in (latency.values() if isinstance(latency, dict) else [])
+                if isinstance(v, dict)
+            ]
             averages = [x for x in latency_values if isinstance(x, (int, float))]
+            traffic_block = raw.get("traffic", {})
+            client_traffic = traffic_block.get("client", {}) if isinstance(traffic_block, dict) else {}
+            global_drops = (
+                (client_traffic.get("tcps_drops") or 0)
+                + (client_traffic.get("tcps_conndrops") or 0)
+                + (client_traffic.get("tcps_timeoutdrop") or 0)
+            )
             metrics = {"tx_pps": total.get("tx_pps", 0), "rx_pps": total.get("rx_pps", 0),
                        "tx_bps": total.get("tx_bps_L1", total.get("tx_bps", 0)), "rx_bps": total.get("rx_bps_L1", total.get("rx_bps", 0)),
                        "tx_packets": total.get("opackets", 0), "rx_packets": total.get("ipackets", 0),
                        "cpu": glob.get("cpu_util", 0), "latency_us": sum(averages) / len(averages) if averages else None,
-                       "active_flows": raw.get("traffic", {}).get("client", {}).get("m_active_flows", 0)}
+                       "cps": glob.get("tx_cps", 0.0),
+                       "active_flows": client_traffic.get("m_active_flows", glob.get("active_flows", 0)),
+                       "established_flows": client_traffic.get("m_est_flows", 0),
+                       "sessions_opened": client_traffic.get("tcps_connects", 0),
+                       "sessions_closed": client_traffic.get("tcps_closed", 0),
+                       "session_drops": global_drops}
             port_stats = [port_counter(port, raw) for port in ports]
             if self.mode == "STL":
                 pgids = [row["pg_id"] for row in self.stream_map]
@@ -931,17 +985,50 @@ class Bench:
                 measured = [row["latency_us"] for row in stream_stats if row["latency_us"] is not None]
                 metrics["latency_us"] = sum(measured) / len(measured) if measured else None
                 raw["workbench_pg_stats"] = pg
-            elif self.stream_map:
-                groups = self.client.get_traffic_tg_stats([r["tg_name"] for r in self.stream_map], skip_zero=False)
+            elif self.stream_map and self.profile:
+                tg_names = [r["tg_name"] for r in self.stream_map if r.get("tg_name")]
+                available_tgs = set(self.client.get_tg_names()) if hasattr(self.client, "get_tg_names") else set(tg_names)
+                query_tgs = [n for n in tg_names if n in available_tgs]
+                groups = self.client.get_traffic_tg_stats(query_tgs, skip_zero=False) if query_tgs else {}
                 for row in self.stream_map:
-                    group = groups.get(row["tg_name"], {})
-                    client_stats = group.get("client", {})
-                    stream_stats.append(row | {"available": bool(group), "tx_pps": None, "rx_pps": None,
-                        "tx_bps": None, "rx_bps": None, "latency_us": None, "jitter_us": None,
-                        "tx_packets": client_stats.get("tcps_sndpack"), "rx_packets": client_stats.get("tcps_rcvpack"),
-                        "active_flows": client_stats.get("m_active_flows"), "raw": group})
+                    tg_name = row["tg_name"]
+                    group = groups.get(tg_name, {})
+                    client_stats = group.get("client", {}) if isinstance(group, dict) else {}
+                    attempts = client_stats.get("tcps_connattempt")
+                    if attempts is None:
+                        attempts = client_stats.get("tcps_connects")
+                    tg_cps = None
+                    if isinstance(attempts, (int, float)):
+                        prev = self.astf_prev_tg.get(tg_name)
+                        if prev is not None and now > prev[0]:
+                            tg_cps = max(0.0, (attempts - prev[1]) / (now - prev[0]))
+                        elif client_stats.get("m_traffic_duration"):
+                            tg_cps = max(0.0, attempts / float(client_stats["m_traffic_duration"]))
+                        self.astf_prev_tg[tg_name] = (now, float(attempts))
+                    has_drops = any(k in client_stats for k in ("tcps_drops", "tcps_conndrops", "tcps_timeoutdrop"))
+                    tg_drops = (
+                        (client_stats.get("tcps_drops") or 0)
+                        + (client_stats.get("tcps_conndrops") or 0)
+                        + (client_stats.get("tcps_timeoutdrop") or 0)
+                    ) if has_drops else None
+                    stream_stats.append(row | {"available": bool(group),
+                        "tx_pps": client_stats.get("m_tx_pps_r"),
+                        "rx_pps": client_stats.get("m_rx_pps_r"),
+                        "tx_bps": client_stats.get("m_tx_bw_l7_r"),
+                        "rx_bps": client_stats.get("m_rx_bw_l7_r"),
+                        "latency_us": None, "jitter_us": None,
+                        "tx_packets": client_stats.get("tcps_sndpack"),
+                        "rx_packets": client_stats.get("tcps_rcvpack"),
+                        "cps": tg_cps,
+                        "active_flows": client_stats.get("m_active_flows"),
+                        "established_flows": client_stats.get("m_est_flows"),
+                        "sessions_opened": client_stats.get("tcps_connects"),
+                        "sessions_closed": client_stats.get("tcps_closed"),
+                        "session_drops": tg_drops,
+                        "retransmits": client_stats.get("tcps_rexmttimeo"),
+                        "raw": group})
                 raw["workbench_template_stats"] = groups
-            active = bool(set(self.client.get_active_ports()) & set(self.profile.ports)) if self.mode == "STL" and self.profile else bool(self.client.is_traffic_active()) if self.mode == "ASTF" else False
+            active = bool(set(self.client.get_active_ports()) & set(self.profile.ports)) if self.mode == "STL" and self.profile else self._astf_active(port_ids) if self.mode == "ASTF" else False
             if self.running and not active:
                 self.event("Live engine reports run complete", "success")
                 self.last_result = "Engine stopped · inspect counters for pass/fail"

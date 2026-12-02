@@ -137,34 +137,62 @@ export default function StatusStrip({
           <small className="kpi-sub mono">{compact(stats?.rx_pps, ' pps')}</small>
         </div>
 
-        <div
-          className="kpi-cell"
-          title="Per-PG stream drops (Tx minus Rx packets and live drop rate). Small deltas during an active run can be packets in flight; Seq count reflects true sequence-gap drops on latency-enabled streams."
-        >
-          <span className="kpi-label">{mode === 'STL' ? 'PG drops / rate' : 'TCP pkt Δ'}</span>
-          <strong className={`kpi-value mono ${dropSeverity}`}>
-            {drops.hasPkts ? formatLossPct(drops.lossPct) : '—'}
-          </strong>
-          <small className="kpi-sub mono">
-            {drops.hasPkts
-              ? `${compact(drops.dropPkts)} pkts${drops.hasRate ? ` · ${formatNumber(drops.dropPps, 1, 1)} pps` : ''}${drops.hasSeq ? ` · Seq ${drops.seqDropped}` : ''}`
-              : 'No PG counters'}
-          </small>
-        </div>
+        {mode === 'STL' ? (
+          <>
+            <div
+              className="kpi-cell"
+              title="Per-PG stream drops (Tx minus Rx packets and live drop rate). Small deltas during an active run can be packets in flight; Seq count reflects true sequence-gap drops on latency-enabled streams."
+            >
+              <span className="kpi-label">PG drops / rate</span>
+              <strong className={`kpi-value mono ${dropSeverity}`}>
+                {drops.hasPkts ? formatLossPct(drops.lossPct) : '—'}
+              </strong>
+              <small className="kpi-sub mono">
+                {drops.hasPkts
+                  ? `${compact(drops.dropPkts)} pkts${drops.hasRate ? ` · ${formatNumber(drops.dropPps, 1, 1)} pps` : ''}${drops.hasSeq ? ` · Seq ${drops.seqDropped}` : ''}`
+                  : 'No PG counters'}
+              </small>
+            </div>
 
-        <div className="kpi-cell">
-          <span className="kpi-label">{mode === 'STL' ? 'Mean latency' : 'Active flows'}</span>
-          <strong className="kpi-value mono">
-            {mode === 'STL'
-              ? stats?.latency_us == null
-                ? '—'
-                : `${stats.latency_us.toFixed(2)} µs`
-              : compact(stats?.active_flows)}
-          </strong>
-          <small className="kpi-sub">
-            {mode === 'STL' ? 'Latency-enabled PGs' : 'Client TCP flows'}
-          </small>
-        </div>
+            <div className="kpi-cell">
+              <span className="kpi-label">Mean latency</span>
+              <strong className="kpi-value mono">
+                {stats?.latency_us == null ? '—' : `${stats.latency_us.toFixed(2)} µs`}
+              </strong>
+              <small className="kpi-sub">Latency-enabled PGs</small>
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              className="kpi-cell"
+              title="Live TCP sessions / connections per second (CPS) reported by TRex ASTF"
+            >
+              <span className="kpi-label">Sessions / sec</span>
+              <strong className="kpi-value mono">
+                {stats?.cps != null ? `${formatNumber(stats.cps, 1, 1)} CPS` : '—'}
+              </strong>
+              <small className="kpi-sub mono">
+                {stats?.sessions_opened != null
+                  ? `${compact(stats.sessions_opened)} opened · ${compact(stats.session_drops ?? 0)} drops`
+                  : 'TCP connection rate'}
+              </small>
+            </div>
+
+            <div
+              className="kpi-cell"
+              title="Total concurrent holding (open/active) TCP sessions on the ASTF engine"
+            >
+              <span className="kpi-label">Holding sessions</span>
+              <strong className="kpi-value mono">{compact(stats?.active_flows)}</strong>
+              <small className="kpi-sub mono">
+                {stats?.established_flows != null
+                  ? `${compact(stats.established_flows)} est · ${compact(stats.sessions_closed ?? 0)} closed`
+                  : 'Active concurrent TCP'}
+              </small>
+            </div>
+          </>
+        )}
 
         <div className="kpi-cell">
           <span className="kpi-label">Engine CPU</span>

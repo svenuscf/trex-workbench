@@ -21,6 +21,10 @@ type SortKey =
   | 'rx_packets'
   | 'drop_packets'
   | 'drop_rate_pps'
+  | 'cps'
+  | 'active_flows'
+  | 'sessions_opened'
+  | 'session_drops'
   | 'latency_us';
 
 function formatFixed(value: number | null | undefined, scale = 1, digits = 1): string {
@@ -227,7 +231,7 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
             ? 'Port counters include all traffic seen by the NIC, including switch ARP/LLDP background frames.'
             : mode === 'STL'
               ? 'PG counters track only tagged stream traffic. Small Tx−Rx deltas while running can be frames in flight; Seq drops (when latency is enabled) track exact sequence gaps.'
-              : 'ASTF template-group counters represent client-side TCP totals; per-template packet rates and latency are unavailable.'}
+              : 'ASTF template-group counters report client-side TCP sessions/sec (CPS), holding (active/established) sessions, opened/closed counts, and TCP drops/retransmits.'}
         </span>
 
         {tab === 'streams' && (
@@ -290,14 +294,14 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
             </colgroup>
           ) : (
             <colgroup>
-              <col style={{ width: '19%' }} />
+              <col style={{ width: '17%' }} />
+              <col style={{ width: '8%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '10%' }} />
+              <col style={{ width: '12%' }} />
               <col style={{ width: '11%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '10%' }} />
+              <col style={{ width: '12%' }} />
+              <col style={{ width: '12%' }} />
               <col style={{ width: '8%' }} />
             </colgroup>
           )}
@@ -331,13 +335,13 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
             ) : (
               <tr>
                 <SortHeader label="Template group" column="id" />
-                <th>Group name</th>
-                <SortHeader label="Tx pps" column="tx_pps" className="tx" numeric />
-                <SortHeader label="Rx pps" column="rx_pps" className="rx" numeric />
-                <SortHeader label="Tx pkts" column="tx_packets" numeric />
-                <SortHeader label="Rx pkts" column="rx_packets" numeric />
-                <th className="col-num">Tx − Rx Δ</th>
-                <th className="col-num">Active flows</th>
+                <th>Group</th>
+                <SortHeader label="Sessions / s" column="cps" className="tx" numeric />
+                <SortHeader label="Holding" column="active_flows" className="rx" numeric />
+                <SortHeader label="Opened / Closed" column="sessions_opened" numeric />
+                <SortHeader label="Drops / Retx" column="session_drops" numeric />
+                <SortHeader label="Tx / Rx pkts" column="tx_packets" numeric />
+                <SortHeader label="Tx / Rx pps" column="tx_pps" numeric />
                 <th className="col-actions">Raw</th>
               </tr>
             )}
@@ -419,20 +423,19 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                         <td className="mono cell-ellipsis">
                           {mode === 'STL' ? `${r.pg_id} / ${r.stream_id ?? '—'}` : r.tg_name}
                         </td>
-                        <td className="mono col-num">
-                          <div className="bar-cell num-bar">
-                            <span>{formatFixed(r.tx_pps, 1, 1)}</span>
-                            {r.tx_pps != null && (
-                              <div className="cell-bar tx" aria-hidden="true">
-                                <div style={{ width: `${barPct}%` }} />
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="mono col-num">{formatFixed(r.rx_pps, 1, 1)}</td>
-
                         {mode === 'STL' ? (
                           <>
+                            <td className="mono col-num">
+                              <div className="bar-cell num-bar">
+                                <span>{formatFixed(r.tx_pps, 1, 1)}</span>
+                                {r.tx_pps != null && (
+                                  <div className="cell-bar tx" aria-hidden="true">
+                                    <div style={{ width: `${barPct}%` }} />
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                            <td className="mono col-num">{formatFixed(r.rx_pps, 1, 1)}</td>
                             <td className="mono col-num">
                               <div>{formatNumber(r.tx_packets, 1, 0)}</div>
                               <small className="cell-sub">
@@ -515,12 +518,52 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                           </>
                         ) : (
                           <>
-                            <td className="mono col-num">{formatNumber(r.tx_packets, 1, 0)}</td>
-                            <td className="mono col-num">{formatNumber(r.rx_packets, 1, 0)}</td>
-                            <td className="col-num">
-                              {renderPortDelta(r.tx_packets, r.rx_packets)}
+                            <td className="mono col-num">
+                              <strong>
+                                {r.cps == null ? '—' : `${formatFixed(r.cps, 1, 1)}`}
+                              </strong>
+                              <small className="cell-sub">CPS</small>
                             </td>
-                            <td className="mono col-num">{formatNumber(r.active_flows, 1, 0)}</td>
+                            <td className="mono col-num">
+                              <strong>{formatNumber(r.active_flows, 1, 0)}</strong>
+                              <small className="cell-sub">
+                                {r.established_flows != null
+                                  ? `${formatNumber(r.established_flows, 1, 0)} est`
+                                  : 'active'}
+                              </small>
+                            </td>
+                            <td className="mono col-num">
+                              <div>{formatNumber(r.sessions_opened, 1, 0)}</div>
+                              <small className="cell-sub">
+                                closed {formatNumber(r.sessions_closed, 1, 0)}
+                              </small>
+                            </td>
+                            <td className="mono col-num">
+                              <strong
+                                className={
+                                  r.session_drops == null
+                                    ? 'text-muted'
+                                    : r.session_drops > 0
+                                      ? 'text-danger'
+                                      : 'text-good'
+                                }
+                              >
+                                {formatNumber(r.session_drops, 1, 0)}
+                              </strong>
+                              <small className="cell-sub">
+                                retx {formatNumber(r.retransmits, 1, 0)}
+                              </small>
+                            </td>
+                            <td className="mono col-num">
+                              <div>{formatNumber(r.tx_packets, 1, 0)}</div>
+                              <small className="cell-sub">
+                                Rx {formatNumber(r.rx_packets, 1, 0)}
+                              </small>
+                            </td>
+                            <td className="mono col-num">
+                              <div>{formatFixed(r.tx_pps, 1, 1)}</div>
+                              <small className="cell-sub">Rx {formatFixed(r.rx_pps, 1, 1)}</small>
+                            </td>
                           </>
                         )}
 

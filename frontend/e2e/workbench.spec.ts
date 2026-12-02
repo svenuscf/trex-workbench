@@ -250,6 +250,12 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await inspector.getByLabel('Destination TCP port').fill('81');
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 templates/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
+    await expect(page.locator('.status-strip').getByText('Sessions / sec')).toBeVisible();
+    await expect(page.locator('.status-strip').getByText('Holding sessions')).toBeVisible();
+    const statsPanel = page.locator('.stats-panel');
+    await statsPanel.getByRole('tab', { name: /Templates/i }).click();
+    await expect(statsPanel.getByRole('button', { name: 'Sessions / s', exact: true })).toBeVisible();
+    await expect(statsPanel.getByRole('button', { name: 'Holding', exact: true })).toBeVisible();
   });
 
   test('engine mode mismatch preserves STL workspace and offers 1-click Demo preview recovery', async ({

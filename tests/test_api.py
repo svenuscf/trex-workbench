@@ -557,3 +557,104 @@ def test_engine_mode_switch_is_opt_in_and_uses_allowlisted_unit(client, monkeypa
     assert res.json()['mode'] == 'ASTF'
     assert res.json()['engine_control'] is True
 
+
+def test_live_astf_unowned_snapshot_handles_explicit_ports_and_list_latency(client):
+    class LiveASTFUnowned:
+        def get_port_info(self):
+            return [{'index': 0, 'link': 'UP', 'status': 'IDLE'}, {'index': 1, 'link': 'UP', 'status': 'IDLE'}]
+        def get_acquired_ports(self):
+            return []
+        def get_stats(self, ports):
+            assert ports == [0, 1]
+            return {
+                'global': {'cpu_util': 0.5, 'active_flows': 0},
+                'total': {'tx_pps': 0, 'rx_pps': 0, 'opackets': 0, 'ipackets': 0},
+                'traffic': {'client': {}, 'server': {}},
+                'latency': [],  # Real TRex v3.08 ASTF returns a list, not a dict
+                0: {'opackets': 0, 'ipackets': 0},
+                1: {'opackets': 0, 'ipackets': 0},
+            }
+        def is_traffic_active(self, ports=None):
+            if ports is None:
+                raise RuntimeError('action requires at least one port')
+            assert ports == [0, 1]
+            return set()
+
+    api.bench.connected, api.bench.driver, api.bench.mode = True, 'live', 'ASTF'
+    api.bench.client = LiveASTFUnowned()
+    res = client.get('/api/state')
+    assert res.status_code == 200
+    data = res.json()
+    assert data['connected'] is True and data['mode'] == 'ASTF' and data['running'] is False
+    assert len(data['ports']) == 2
+    assert data['metrics']['latency_us'] is None
+
+
+def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(client, monkeypatch):
+    from backend import traffic
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+    monkeypatch.setattr(traffic, 'compile_astf', lambda entries: {'templates': len(entries)})
+
+    class LiveASTF:
+        started = False
+        cleared = 0
+        loaded = 0
+        def get_port_info(self):
+            return [{'index': 0, 'link': 'UP', 'status': 'IDLE'}, {'index': 1, 'link': 'UP', 'status': 'IDLE'}]
+        def get_acquired_ports(self): return [0, 1]
+        def is_traffic_active(self, ports=None): return {0, 1} if self.started else set()
+        def clear_profile(self): self.cleared += 1
+        def load_profile(self, profile): self.loaded += 1
+        def start(self, **kw): self.started = True
+        def stop(self, **kw): self.started = False
+        def get_tg_names(self): return ['stream-1'] if self.started else []
+        def get_stats(self, ports):
+            return {
+                'global': {'cpu_util': 4.2, 'tx_cps': 125.5, 'active_flows': 48},
+                'total': {'tx_pps': 500, 'rx_pps': 500, 'opackets': 1000, 'ipackets': 1000},
+                'traffic': {'client': {'m_active_flows': 48, 'm_est_flows': 45, 'tcps_connects': 300, 'tcps_closed': 252, 'tcps_drops': 1}, 'server': {}},
+                'latency': [],
+                0: {'opackets': 500, 'ipackets': 500},
+                1: {'opackets': 500, 'ipackets': 500},
+            }
+        def get_traffic_tg_stats(self, tg_names, skip_zero=False):
+            assert tg_names == ['stream-1']
+            return {'stream-1': {'client': {
+                'm_active_flows': 48, 'm_est_flows': 45, 'm_traffic_duration': 2.0,
+                'tcps_connattempt': 250, 'tcps_connects': 248, 'tcps_closed': 200,
+                'tcps_drops': 1, 'tcps_rexmttimeo': 2, 'tcps_sndpack': 500, 'tcps_rcvpack': 498,
+                'm_tx_pps_r': 250.0, 'm_rx_pps_r': 249.0,
+            }}}
+
+    live = LiveASTF()
+    api.bench.connected, api.bench.driver, api.bench.mode = True, 'live', 'ASTF'
+    api.bench.client, api.bench.owned = live, [0, 1]
+
+    # Compile before start: get_tg_names() is empty -> must NOT crash with ASTFErrorBadTG
+    compiled = client.post('/api/profile', json={
+        'protocol': 'TCP', 'latency': False,
+        'streams': [{'id': 1, 'pg_id': 1001, 'protocol': 'TCP', 'latency': False, 'dst_port': 80, 'cps': 100, 'flows': 1}],
+    })
+    assert compiled.status_code == 200
+    assert live.cleared == 1 and live.loaded == 1
+    assert compiled.json()['stream_stats'][0]['available'] is False
+
+    # After start: get_tg_names() populates -> CPS, holding sessions, opened/closed, drops reported
+    started = client.post('/api/start', json={'confirmation': 'START'})
+    assert started.status_code == 200
+    data = started.json()
+    assert data['metrics']['cps'] == 125.5
+    assert data['metrics']['active_flows'] == 48
+    assert data['metrics']['established_flows'] == 45
+    assert data['metrics']['sessions_opened'] == 300
+    assert data['metrics']['session_drops'] == 1
+    row = data['stream_stats'][0]
+    assert row['available'] is True
+    assert row['cps'] == pytest.approx(125.0)
+    assert row['active_flows'] == 48
+    assert row['established_flows'] == 45
+    assert row['sessions_opened'] == 248
+    assert row['sessions_closed'] == 200
+    assert row['session_drops'] == 1
+    assert row['retransmits'] == 2
+
