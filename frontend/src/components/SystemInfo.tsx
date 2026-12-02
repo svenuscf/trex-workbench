@@ -33,6 +33,13 @@ export function SystemInfo({ state }: SystemInfoProps) {
             : 'Locked (read-only default) — Demo engine works freely; live writes require explicit env opt-in.'}
         </dd>
 
+        <dt>Engine mode control</dt>
+        <dd>
+          {state.engine_control
+            ? 'Enabled (TREX_GUI_ENGINE_CONTROL=1) — UI can switch live TRex between STL and ASTF via allowlisted systemd units.'
+            : 'Locked (default) — restart TRex manually on the host (-i --stl / -i --astf) to switch live modes.'}
+        </dd>
+
         <dt>Safety rate caps</dt>
         <dd className="mono">
           STL: {limits.pps.toLocaleString()} pps / {limits.mbps} Mbps / {limits.percent}% per port ·

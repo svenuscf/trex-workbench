@@ -42,7 +42,7 @@ For frontend development, run `npm --prefix frontend run dev` alongside the back
 
 ## Connect to real TRex
 
-Install and start the official TRex engine separately, with only the intended test NICs configured. The app never starts the engine, binds drivers, changes a switch or firewall, or resets a host. Start TRex in STL or ASTF mode to match the selected workspace; the GUI cannot change a running engine's mode.
+Install and start the official TRex engine separately, with only the intended test NICs configured. By default the app never starts or restarts the engine, binds drivers, changes a switch or firewall, or resets a host. Start TRex in STL or ASTF mode to match the selected workspace. If you want one-click STL/ASTF daemon switching from the UI on a dedicated single-operator host, you can explicitly opt in with `TREX_GUI_ENGINE_CONTROL=1` plus two conflicting systemd units (`TREX_GUI_STL_UNIT` / `TREX_GUI_ASTF_UNIT`) and a least-privilege sudoers rule permitting only `systemctl start` on those two unit names.
 
 Run the backend on the TRex host, using a Python environment compatible with that TRex SDK:
 

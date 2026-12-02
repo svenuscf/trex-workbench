@@ -290,6 +290,65 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(page.getByText('Application templates')).toBeVisible();
   });
 
+  test('opt-in engine mode switcher opens confirmation modal and invokes /api/engine/mode', async ({
+    page,
+  }) => {
+    let switchPayload: unknown = null;
+    await page.route('**/api/state', async (route) => {
+      const resp = await route.fetch();
+      const data = await resp.json();
+      data.engine_control = true;
+      data.driver = 'live';
+      data.live_enabled = true;
+      await route.fulfill({ response: resp, json: data });
+    });
+    await page.route('**/api/connect', async (route) => {
+      const body = route.request().postDataJSON() as { mode?: string };
+      if (body?.mode === 'ASTF') {
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            detail: 'Engine mode mismatch: live TRex server is running in STL mode, not ASTF.',
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.route('**/api/engine/mode', async (route) => {
+      switchPayload = route.request().postDataJSON();
+      const res = await page.request.post('/api/connect', {
+        headers: { 'Content-Type': 'application/json', 'X-TRex-Workbench': '1' },
+        data: { driver: 'demo', mode: 'ASTF' },
+      });
+      const data = await res.json();
+      data.driver = 'live';
+      data.live_enabled = true;
+      data.engine_control = true;
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
+    });
+
+    await page.goto('/');
+    await expect(page.locator('.source-chip').getByText('LIVE ENGINE')).toBeVisible();
+
+    await page.locator('.sidebar').getByRole('button', { name: /Stateful/i }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText('Switch live TRex engine to ASTF?');
+
+    // Escape cancels cleanly without switching
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('.crumb-root')).toHaveText('STL');
+
+    // Click "Switch engine to ASTF" from the mismatch banner and confirm
+    await page.locator('.alert-banner').getByRole('button', { name: /Switch engine to ASTF/i }).click();
+    await page.getByRole('dialog').getByRole('button', { name: /Switch engine to ASTF/i }).click();
+    await expect(page.locator('.crumb-root')).toHaveText('ASTF');
+    expect(switchPayload).toEqual({ mode: 'ASTF', confirmation: 'SWITCH' });
+  });
+
   test('theme persistence and state hydration across page reload', async ({ page }) => {
     await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
     await page.locator('.status-strip').getByRole('button', { name: /Compile \(2\)/i }).click();

@@ -36,7 +36,7 @@ Run a **single backend worker and one operator**. SDK sessions, traffic profiles
 
 The launcher binds to loopback. Host/Origin checks and a control header defend against accidental cross-origin control; they are not authentication. There is no application login or tenant separation. SSH and local OS access are the intended boundary. Do not publish the service directly on LAN/WAN or change that exposure incidentally.
 
-Live writes default off. Enable them only for an intentionally configured test installation. Do not add live hardware runs to public CI. Keep management NICs outside the engine configuration; NIC binding, driver compatibility, hugepages, firewall rules and engine mode remain administrator responsibilities.
+Live writes default off. Enable them only for an intentionally configured test installation. Optional STL/ASTF engine switching (`POST /api/engine/mode`) also defaults off (`TREX_GUI_ENGINE_CONTROL=0`) and, when opted in alongside `TREX_GUI_ALLOW_LIVE_TRAFFIC=1`, invokes only `sudo -n /usr/bin/systemctl start <allowlisted-unit>` for the configured STL/ASTF unit names. Do not add live hardware runs to public CI. Keep management NICs outside the engine configuration; NIC binding, driver compatibility, hugepages and firewall rules remain administrator responsibilities.
 
 Continuous traffic has no duration cutoff. Browser closure does not stop it. Graceful backend shutdown stops this session's Continuous traffic; timed traffic retains its engine duration. Abrupt termination requires inspecting the real engine before recovery. Do not force-acquire someone else's ports or auto-reset the engine.
 

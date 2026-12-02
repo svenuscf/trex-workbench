@@ -10,6 +10,8 @@ import json
 import math
 import os
 from pathlib import Path
+import re
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +27,10 @@ from pydantic import BaseModel, Field, model_validator
 
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_ENABLED = os.getenv("TREX_GUI_ALLOW_LIVE_TRAFFIC", "0") == "1"
+ENGINE_CONTROL = os.getenv("TREX_GUI_ENGINE_CONTROL", "0") == "1"
+STL_UNIT = os.getenv("TREX_GUI_STL_UNIT", "trex-workbench-engine.service")
+ASTF_UNIT = os.getenv("TREX_GUI_ASTF_UNIT", "trex-workbench-astf.service")
+UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
 SDK = Path(os.getenv("TREX_SDK", "/opt/trex/current/automation/trex_control_plane/interactive"))
 SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
@@ -205,6 +211,11 @@ class Start(BaseModel):
     confirmation: Literal["START"]
 
 
+class EngineSwitch(BaseModel):
+    mode: Literal["STL", "ASTF"]
+    confirmation: Literal["SWITCH"]
+
+
 def _demo_burst_state(entry: Stream, pps: float, elapsed: float) -> tuple[float, float, bool]:
     """Return (cumulative_packets, current_pps, finished) for a finite burst stream."""
     t = elapsed - entry.isg_us / 1e6
@@ -333,6 +344,63 @@ class Bench:
         self.last_result = "No test run in this session"
         self.previous_tick = time.monotonic()
         self.event(f"Connected to {self.mode} · {'synthetic demo' if self.driver == 'demo' else 'live TRex SDK'}")
+
+    def switch_engine_mode(self, body: EngineSwitch):
+        if self.running:
+            raise HTTPException(409, "Stop the current run before switching engine mode")
+        if self.driver == "demo":
+            self.connect(Connection(driver="demo", mode=body.mode))
+            return
+        if not LIVE_ENABLED or not ENGINE_CONTROL:
+            raise HTTPException(
+                403,
+                "Engine mode switching is locked. Enable TREX_GUI_ALLOW_LIVE_TRAFFIC=1 and "
+                "TREX_GUI_ENGINE_CONTROL=1 with least-privilege systemd units on the host.",
+            )
+        unit = STL_UNIT if body.mode == "STL" else ASTF_UNIT
+        if not UNIT_RE.match(unit):
+            raise HTTPException(500, f"Invalid configured systemd unit name: {unit}")
+
+        self.leave_memberships()
+        self.arp_schedules.clear()
+        if self.client:
+            try:
+                self.client.disconnect(stop_traffic=False, release_ports=True)
+            except Exception:
+                pass
+        self.client = None
+        self.connected = False
+        self.owned = []
+        self.profile = None
+
+        self.event(f"Switching live TRex engine to {body.mode} via {unit}…", "warning")
+        try:
+            proc = subprocess.run(
+                ["sudo", "-n", "/usr/bin/systemctl", "start", unit],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except Exception as exc:
+            raise HTTPException(409, f"Failed to invoke systemctl for {unit}: {exc}") from exc
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip() or f"exit status {proc.returncode}"
+            raise HTTPException(409, f"Cannot start {unit}: {detail}")
+
+        deadline = time.monotonic() + 25.0
+        last_err = "TRex RPC server did not become ready in time"
+        while time.monotonic() < deadline:
+            try:
+                self.connect(Connection(driver="live", mode=body.mode))
+                self.event(f"Live TRex engine switched to {body.mode} ({unit})", "success")
+                return
+            except HTTPException as exc:
+                last_err = str(exc.detail)
+            except Exception as exc:
+                last_err = str(exc)
+            time.sleep(1.0)
+        raise HTTPException(409, f"Started {unit}, but live {body.mode} did not respond: {last_err}")
 
     def ports(self):
         if self.driver == "demo":
@@ -759,7 +827,8 @@ class Bench:
 
     def snapshot(self):
         base = {"connected": self.connected, "driver": self.driver, "mode": self.mode,
-                "live_enabled": LIVE_ENABLED, "engine": "Synthetic demo" if self.driver == "demo" else f"TRex · {SERVER}",
+                "live_enabled": LIVE_ENABLED, "engine_control": LIVE_ENABLED and ENGINE_CONTROL,
+                "engine": "Synthetic demo" if self.driver == "demo" else f"TRex · {SERVER}",
                 "events": self.events, "owned": self.owned, "profile": self.profile.model_dump() if self.profile else None,
                 "version": self.version, "limits": rate_limits(),
                 "sample_time": time.time(), "last_result": self.last_result,
@@ -958,6 +1027,11 @@ def state():
 @app.post("/api/connect")
 def connect(body: Connection):
     return operation(lambda: bench.connect(body))
+
+
+@app.post("/api/engine/mode")
+def engine_mode(body: EngineSwitch):
+    return operation(lambda: bench.switch_engine_mode(body))
 
 
 @app.post("/api/acquire")

@@ -88,6 +88,7 @@ export const INITIAL_SNAPSHOT: Snapshot = {
   driver: 'demo',
   mode: 'STL',
   live_enabled: false,
+  engine_control: false,
   engine: 'Not connected',
   version: '3.08',
   running: false,

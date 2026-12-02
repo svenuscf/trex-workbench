@@ -515,3 +515,45 @@ def test_live_mode_mismatch_preserves_existing_session(client, monkeypatch, tmp_
     assert api.bench.mode == 'STL'
     assert api.bench.owned == [0]
 
+
+def test_engine_mode_switch_is_opt_in_and_uses_allowlisted_unit(client, monkeypatch):
+    connect(client)
+    api.bench.driver = 'live'
+    # Locked by default
+    assert client.post('/api/engine/mode', json={'mode': 'ASTF', 'confirmation': 'SWITCH'}).status_code == 403
+    assert client.post('/api/engine/mode', json={'mode': 'ASTF'}).status_code == 422
+
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+    monkeypatch.setattr(api, 'ENGINE_CONTROL', True)
+    calls = []
+
+    class FakeProc:
+        returncode = 0
+        stdout = ''
+        stderr = ''
+
+    def fake_run(cmd, **kw):
+        calls.append(cmd)
+        return FakeProc()
+
+    def fake_connect(conn):
+        api.bench.connected = True
+        api.bench.driver = conn.driver
+        api.bench.mode = conn.mode
+        api.bench.client = type('C', (), {
+            'get_port_info': lambda self: [{'index': 0, 'link': 'UP'}, {'index': 1, 'link': 'UP'}],
+            'get_acquired_ports': lambda self: [],
+            'get_stats': lambda self, ports: {},
+            'is_traffic_active': lambda self: False,
+            'disconnect': lambda self, **kw: None,
+        })()
+
+    monkeypatch.setattr(api.subprocess, 'run', fake_run)
+    monkeypatch.setattr(api.bench, 'connect', fake_connect)
+
+    res = client.post('/api/engine/mode', json={'mode': 'ASTF', 'confirmation': 'SWITCH'})
+    assert res.status_code == 200
+    assert calls == [['sudo', '-n', '/usr/bin/systemctl', 'start', api.ASTF_UNIT]]
+    assert res.json()['mode'] == 'ASTF'
+    assert res.json()['engine_control'] is True
+

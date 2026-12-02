@@ -32,6 +32,7 @@ import Statistics from './components/Statistics';
 import EventLog from './components/EventLog';
 import { SessionCounters, SystemInfo } from './components/SystemInfo';
 import StartConfirmModal from './components/StartConfirmModal';
+import SwitchEngineModal from './components/SwitchEngineModal';
 
 function makeInitialDraft(mode: Mode): ProfileDraft {
   return {
@@ -68,6 +69,7 @@ export default function App() {
   const [dirty, setDirty] = useState<boolean>(true);
   const [armed, setArmed] = useState<boolean>(false);
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
+  const [switchModalTarget, setSwitchModalTarget] = useState<Mode | null>(null);
   const [busy, setBusy] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
   const [mismatchTarget, setMismatchTarget] = useState<Mode | null>(null);
@@ -225,6 +227,9 @@ export default function App() {
       const result = await handleConnect(next, driver);
       if (!result) {
         setMismatchTarget(next);
+        if (driver === 'live' && state.engine_control) {
+          setSwitchModalTarget(next);
+        }
         return;
       }
     } else {
@@ -236,6 +241,25 @@ export default function App() {
     setEditorOpen(true);
     setDirty(true);
     setArmed(false);
+  }
+
+  async function handleConfirmEngineSwitch() {
+    if (!switchModalTarget) return;
+    const target = switchModalTarget;
+    const result = await act('engine/mode', { mode: target, confirmation: 'SWITCH' }, 'engine/mode');
+    setSwitchModalTarget(null);
+    if (result) {
+      setDriver('live');
+      setMode(target);
+      const nextDraft = makeInitialDraft(target);
+      setDraft(nextDraft);
+      setActiveId(nextDraft.streams[0]?.id ?? 1);
+      setEditorOpen(true);
+      setDirty(true);
+      setArmed(false);
+      const linked = result.ports.filter((p) => p.link).map((p) => p.id);
+      if (linked.length > 0) setSelected(linked);
+    }
   }
 
   async function handlePreviewModeInDemo(targetMode: Mode) {
@@ -554,10 +578,20 @@ export default function App() {
                 </div>
                 {isMismatch && (
                   <div className="button-group">
-                    {serverMode && (!state.connected || state.mode !== serverMode) && (
+                    {state.engine_control && (
                       <button
                         type="button"
                         className="button tiny primary"
+                        disabled={Boolean(busy)}
+                        onClick={() => setSwitchModalTarget(requestedMode)}
+                      >
+                        Switch engine to {requestedMode}
+                      </button>
+                    )}
+                    {serverMode && (!state.connected || state.mode !== serverMode) && (
+                      <button
+                        type="button"
+                        className={`button tiny ${state.engine_control ? '' : 'primary'}`}
                         disabled={Boolean(busy)}
                         onClick={() => void handleConnectLiveMode(serverMode)}
                       >
@@ -754,6 +788,16 @@ export default function App() {
           duration={draft.duration}
           onCancel={() => setConfirmOpen(false)}
           onConfirm={() => void handleStart()}
+        />
+      )}
+
+      {switchModalTarget && (
+        <SwitchEngineModal
+          currentMode={mode}
+          targetMode={switchModalTarget}
+          switching={busy === 'engine/mode'}
+          onCancel={() => setSwitchModalTarget(null)}
+          onConfirm={() => void handleConfirmEngineSwitch()}
         />
       )}
     </div>

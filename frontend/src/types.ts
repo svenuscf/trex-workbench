@@ -158,6 +158,7 @@ export interface Snapshot {
   driver: Driver;
   mode: Mode;
   live_enabled: boolean;
+  engine_control?: boolean;
   engine: string;
   version: string;
   running: boolean;
