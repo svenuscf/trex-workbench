@@ -37,6 +37,7 @@ function makeInitialDraft(mode: Mode): ProfileDraft {
   return {
     duration: DEFAULT_PACKET.duration,
     continuous: false,
+    arp_keepalive: true,
     streams: seedStreams(mode),
   };
 }
@@ -50,6 +51,7 @@ function profileToPayload(mode: Mode, draft: ProfileDraft, ports: number[]): Pro
     ports,
     duration: draft.duration,
     continuous: draft.continuous,
+    arp_keepalive: draft.arp_keepalive,
     streams: draft.streams,
   };
 }
@@ -97,6 +99,7 @@ export default function App() {
         setDraft({
           duration: s.profile.duration ?? DEFAULT_PACKET.duration,
           continuous: Boolean(s.profile.continuous),
+          arp_keepalive: s.profile.arp_keepalive ?? true,
           streams,
         });
         setActiveId(streams[0]?.id ?? 1);
@@ -107,6 +110,7 @@ export default function App() {
         setDraft({
           duration: DEFAULT_PACKET.duration,
           continuous: false,
+          arp_keepalive: true,
           streams,
         });
         setActiveId(streams[0]?.id ?? 1);
@@ -408,6 +412,7 @@ export default function App() {
         setDraft({
           duration: candidate.duration ?? DEFAULT_PACKET.duration,
           continuous: Boolean(candidate.continuous),
+          arp_keepalive: candidate.arp_keepalive ?? true,
           streams,
         });
         setActiveId(streams[0].id);
@@ -593,6 +598,7 @@ export default function App() {
                   selectedPorts={selected}
                   duration={draft.duration}
                   continuous={draft.continuous}
+                  arpKeepalive={draft.arp_keepalive}
                   limits={limits}
                   dirty={dirty}
                   owned={owned}
@@ -603,6 +609,10 @@ export default function App() {
                   validationCount={validationIssues.length}
                   onChangeContinuous={(continuous) => {
                     setDraft((p) => ({ ...p, continuous }));
+                    markDraft();
+                  }}
+                  onChangeArpKeepalive={(arp_keepalive) => {
+                    setDraft((p) => ({ ...p, arp_keepalive }));
                     markDraft();
                   }}
                   onChangeDuration={(duration) => {

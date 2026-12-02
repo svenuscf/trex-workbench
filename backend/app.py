@@ -67,7 +67,7 @@ class ArpRequest(Ports):
 
 class ArpSchedule(Ports):
     interval: int = Field(default=30, ge=5, le=120)
-    duration: int = Field(default=300, ge=5, le=300)
+    duration: int | None = Field(default=None, ge=5, le=86400)
     announce_streams: bool = True
 
 
@@ -180,6 +180,7 @@ class Stream(PacketFields):
 
 class Profile(PacketFields):
     continuous: bool = False
+    arp_keepalive: bool = True
     streams: list[Stream] = Field(default_factory=list, max_length=64)
 
     @model_validator(mode="after")
@@ -393,38 +394,48 @@ class Bench:
                         stream_ips[entry.port].append(pair)
         return vlans_by_port, stream_ips
 
-    def _send_garps(self, ports, stream_ips: dict[int, list[tuple[str, int | None]]]) -> int:
-        """Send bounded Gratuitous ARP announcements for port IP + enabled IPv4 stream source IPs."""
+    def _send_arp_probes(self, ports, stream_ips: dict[int, list[tuple[str, int | None]]], include_streams=True) -> int:
+        """Send gateway-targeted ARP requests (tpa=gateway) plus GARP for port + enabled IPv4 stream IPs."""
         sent = 0
         if self.driver == "live":
             if not hasattr(self.client, "push_packets"):
                 return 0
-            from .protocols import send_garp
+            from .protocols import send_arp_request, send_garp
             info = {p["index"]: p for p in self.client.get_port_info()}
             for port in ports:
                 p = info.get(port, {})
                 mac = p.get("src_mac")
                 if p.get("layer_mode") != "IPv4" or not mac:
                     continue
+                gw_ip = p.get("dest")
                 targets: list[tuple[str, int | None]] = []
                 base_ip = p.get("src_ipv4")
                 if base_ip:
                     targets.append((base_ip, None))
-                for pair in stream_ips.get(port, []):
-                    if pair not in targets and len(targets) < MAX_GARP_PER_PORT:
-                        targets.append(pair)
+                if include_streams:
+                    for pair in stream_ips.get(port, []):
+                        if pair not in targets and len(targets) < MAX_GARP_PER_PORT:
+                            targets.append(pair)
                 for src_ip, vlan in targets:
+                    if gw_ip:
+                        try:
+                            ipaddress.IPv4Address(gw_ip)
+                            send_arp_request(self.client, port, mac, src_ip, gw_ip, vlan=vlan)
+                            sent += 1
+                        except ValueError:
+                            pass
                     send_garp(self.client, port, mac, src_ip, vlan=vlan)
                     sent += 1
             return sent
-        # Demo accounting
+        # Demo accounting: count gateway-targeted ARP + GARP per unique target
         for port in ports:
             base_ip = "10.0.0.2" if port == 0 else "20.0.0.2"
             targets = [(base_ip, None)]
-            for pair in stream_ips.get(port, []):
-                if pair not in targets and len(targets) < MAX_GARP_PER_PORT:
-                    targets.append(pair)
-            sent += len(targets)
+            if include_streams:
+                for pair in stream_ips.get(port, []):
+                    if pair not in targets and len(targets) < MAX_GARP_PER_PORT:
+                        targets.append(pair)
+            sent += len(targets) * 2
         return sent
 
     def arp(self, ports, announce_streams=True):
@@ -433,17 +444,17 @@ class Bench:
         if self.driver == "live":
             from .traffic import resolve_gateways
             resolve_gateways(self.client, ports, vlans_by_port=vlans_by_port)
-        garp_count = self._send_garps(ports, stream_ips) if announce_streams else 0
+        probe_count = self._send_arp_probes(ports, stream_ips, include_streams=announce_streams)
         vlan_count = sum(len(v) for v in vlans_by_port.values())
         extra = []
         if vlan_count:
             extra.append(f"{vlan_count} VLAN(s)")
-        if garp_count:
-            extra.append(f"{garp_count} GARP announced")
+        if probe_count:
+            extra.append(f"{probe_count} GW-ARP/GARP sent")
         suffix = f" ({', '.join(extra)})" if extra else ""
         self.event(f"{'Synthetic ' if self.driver == 'demo' else ''}ARP resolution completed on ports {ports}{suffix}")
 
-    def schedule_arp(self, body: ArpSchedule):
+    def schedule_arp(self, body: ArpSchedule, auto_run=False):
         self.protocol_ports(body.ports, idle=False)
         info = {p["index"]: p for p in self.client.get_port_info()} if self.driver == "live" else {}
         now_wall = time.time()
@@ -452,36 +463,45 @@ class Bench:
         vlans_by_port, stream_ips = self._stream_arp_context(body.ports, announce_streams=body.announce_streams)
         for port in body.ports:
             p = info.get(port, {"layer_mode": "IPv4", "src_ipv4": "10.0.0.2" if port == 0 else "20.0.0.2",
+                                "dest": "10.0.0.1" if port == 0 else "20.0.0.1",
                                 "src_mac": f"02:00:00:00:00:{port+1:02x}"})
             if p.get("layer_mode") != "IPv4":
+                if auto_run:
+                    continue
                 raise HTTPException(422, f"Port {port} requires configured IPv4 mode for ARP keepalive")
             idle_port = port not in active_ports and not self.running
-            if self.driver == "live" and idle_port:
+            if self.driver == "live" and idle_port and not auto_run:
                 from .traffic import resolve_gateways
                 resolve_gateways(self.client, [port], vlans_by_port={port: vlans_by_port.get(port, set())})
-            garp_sent = self._send_garps([port], stream_ips) if body.announce_streams else 0
+            probes = self._send_arp_probes([port], stream_ips, include_streams=body.announce_streams)
             self.arp_schedules[port] = {
                 "port": port,
                 "source": p.get("src_ipv4") or "—",
+                "gateway": p.get("dest") or "—",
                 "interval": body.interval,
                 "announce_streams": body.announce_streams,
-                "expires": now_wall + body.duration,
+                "auto_run": auto_run,
+                "expires": (now_wall + body.duration) if body.duration is not None else None,
                 "next": now_mono + body.interval,
                 "next_send": now_wall + body.interval,
                 "cycles": 1,
-                "garps_sent": garp_sent,
+                "garps_sent": probes,
                 "last_sent": now_wall,
             }
-        self.event(f"Periodic ARP/GARP keepalive started on {body.ports} every {body.interval}s ({body.duration}s limit)")
+        dur_label = "continuous until Stop" if body.duration is None else f"{body.duration}s limit"
+        prefix = "Auto periodic" if auto_run else "Periodic"
+        self.event(f"{prefix} GW-ARP/GARP keepalive started on {body.ports} every {body.interval}s ({dur_label})")
 
-    def stop_arp(self, ports=None):
+    def stop_arp(self, ports=None, only_auto=False):
         removed = []
-        for port in list(self.arp_schedules):
+        for port, row in list(self.arp_schedules.items()):
+            if only_auto and not row.get("auto_run"):
+                continue
             if ports is None or port in ports:
                 del self.arp_schedules[port]
                 removed.append(port)
         if removed:
-            self.event(f"Periodic ARP/GARP keepalive stopped on ports {sorted(removed)}")
+            self.event(f"Periodic GW-ARP/GARP keepalive stopped on ports {sorted(removed)}")
 
     def send_membership(self, row, leave=False):
         if self.driver == "live":
@@ -557,18 +577,18 @@ class Bench:
                 del self.arp_schedules[port]
                 self.event(f"Periodic ARP stopped: port {port} ownership lost", "warning")
                 continue
-            if now_wall >= row["expires"]:
+            if row["expires"] is not None and now_wall >= row["expires"]:
                 del self.arp_schedules[port]
-                self.event(f"Periodic ARP/GARP session expired on P{port}")
+                self.event(f"Periodic GW-ARP/GARP session expired on P{port}")
             elif now_mono >= row["next"]:
                 try:
                     vlans_by_port, stream_ips = self._stream_arp_context([port], announce_streams=row["announce_streams"])
                     if self.driver == "live" and not self.running and port not in active_ports:
                         from .traffic import resolve_gateways
                         resolve_gateways(self.client, [port], vlans_by_port=vlans_by_port)
-                    garp_sent = self._send_garps([port], stream_ips) if row["announce_streams"] else 0
+                    probes = self._send_arp_probes([port], stream_ips, include_streams=row["announce_streams"])
                     row["cycles"] += 1
-                    row["garps_sent"] += garp_sent
+                    row["garps_sent"] += probes
                     row["last_sent"] = now_wall
                     row["next"] = now_mono + row["interval"]
                     row["next_send"] = now_wall + row["interval"]
@@ -697,9 +717,9 @@ class Bench:
                 from .traffic import resolve_gateways
                 vlans_by_port, stream_ips = self._stream_arp_context(self.profile.ports, announce_streams=True)
                 resolve_gateways(self.client, self.profile.ports, vlans_by_port=vlans_by_port)
-                garps = self._send_garps(self.profile.ports, stream_ips)
-                garp_note = f" + {garps} GARP announced" if garps else ""
-                self.event(f"Gateway ARP preflight completed on configured IPv4 ports{garp_note}")
+                probes = self._send_arp_probes(self.profile.ports, stream_ips, include_streams=True)
+                probe_note = f" + {probes} GW-ARP/GARP sent" if probes else ""
+                self.event(f"Gateway ARP preflight completed on configured IPv4 ports{probe_note}")
                 self.client.start(ports=self.profile.ports, mult="1", duration=-1 if self.profile.continuous else self.profile.duration, force=False)
             else:
                 self.client.start(mult=1, duration=-1 if self.profile.continuous else self.profile.duration,
@@ -710,6 +730,10 @@ class Bench:
         self.demo_counts = {}
         self.last_result = "Running"
         self.event("Started continuous run; Stop ends traffic" if self.profile.continuous else f"Started bounded {self.profile.duration}s run", "run")
+        if self.mode == "STL" and self.profile.continuous and self.profile.arp_keepalive:
+            missing = [p for p in self.profile.ports if p not in self.arp_schedules]
+            if missing and (self.driver == "demo" or hasattr(self.client, "push_packets")):
+                self.schedule_arp(ArpSchedule(ports=missing, interval=30, duration=None, announce_streams=True), auto_run=True)
 
     def stop(self):
         self.require(True)
@@ -720,6 +744,7 @@ class Bench:
         if self.running:
             self.event("Operator stopped this session's run", "warning")
         self.running = False
+        self.stop_arp(only_auto=True)
         self.last_result = "Stopped by operator"
 
     def snapshot(self):

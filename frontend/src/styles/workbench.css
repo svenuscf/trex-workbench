@@ -588,6 +588,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   border: 1px solid var(--line); background: var(--panel); cursor: pointer;
 }
 .check-line input[type="checkbox"] { width: 15px; height: 15px; flex: none; margin: 0; }
+.check-line.compact-check { flex: none; height: 33px; padding: 0 10px; }
 .check-line small { margin-left: auto; color: var(--subtle); font-family: var(--font-mono); font-size: 10px; }
 
 /* Packet header visualizer & ASTF flow diagram */

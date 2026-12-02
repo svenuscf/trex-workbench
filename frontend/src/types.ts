@@ -58,6 +58,7 @@ export interface Stream extends Packet {
 
 export interface Profile extends Packet {
   continuous?: boolean;
+  arp_keepalive?: boolean;
   streams?: Stream[];
 }
 
@@ -101,13 +102,15 @@ export interface Membership {
 export interface ArpScheduleItem {
   port: number;
   source: string;
+  gateway?: string;
   interval: number;
   announce_streams: boolean;
+  auto_run?: boolean;
   cycles: number;
   garps_sent: number;
   last_sent: number;
   next_send?: number;
-  expires: number;
+  expires: number | null;
 }
 
 export interface Counter {
@@ -178,6 +181,7 @@ export interface Snapshot {
 export interface ProfileDraft {
   duration: number;
   continuous: boolean;
+  arp_keepalive: boolean;
   streams: Stream[];
 }
 

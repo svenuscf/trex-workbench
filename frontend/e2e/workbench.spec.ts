@@ -213,10 +213,11 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await page.getByRole('button', { name: /Resolve ARP/i }).click();
     await expect(page.getByText(/Synthetic ARP resolution completed/i)).toBeVisible();
 
-    // Expand protocols bar -> Start periodic ARP keepalive & stop per-port
+    // Expand protocols bar -> Start continuous periodic ARP keepalive & stop per-port
     await page.getByRole('button', { name: /Port protocols/i }).click();
     await page.getByRole('button', { name: /Start periodic ARP/i }).click();
     await expect(page.getByText(/ARP\/GARP: 2 periodic/i)).toBeVisible();
+    await expect(page.locator('.protocols-panel').getByText('Until Stop').first()).toBeVisible();
     await page.getByRole('button', { name: 'Stop periodic ARP on Port 0' }).click();
     await expect(page.getByText(/ARP\/GARP: 1 periodic/i)).toBeVisible();
     await page.getByRole('button', { name: /^Stop all$/i }).click();

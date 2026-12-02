@@ -33,15 +33,27 @@ def igmp_frame(src_mac, src_ip, group, leave=False, vlan=None):
     return frame.ljust(60, b'\0')
 
 
-def garp_frame(src_mac, src_ip, vlan=None):
-    """RFC5227 Gratuitous ARP Request announcing src_ip -> src_mac on the L2 segment."""
-    ip_bytes = ipaddress.IPv4Address(src_ip).packed
+def arp_request_frame(src_mac, src_ip, target_ip, vlan=None):
+    """RFC826 ARP Request (spa=src_ip, tpa=target_ip).
+
+    When target_ip is the DUT gateway IP, RFC826 requires the gateway to process
+    the request and refresh/re-create its ARP entry for (src_ip -> src_mac),
+    even on platforms (such as Junos) that ignore unsolicited GARP for expired
+    entries.
+    """
+    src_bytes = ipaddress.IPv4Address(src_ip).packed
+    tgt_bytes = ipaddress.IPv4Address(target_ip).packed
     mac_bytes = bytes.fromhex(src_mac.replace(':', ''))
     arp = struct.pack('!HHBBH6s4s6s4s',
                       1, 0x0800, 6, 4, 1,
-                      mac_bytes, ip_bytes, b'\x00' * 6, ip_bytes)
+                      mac_bytes, src_bytes, b'\x00' * 6, tgt_bytes)
     frame = _eth_header(b'\xff' * 6, src_mac, 0x0806, vlan=vlan) + arp
     return frame.ljust(60, b'\0')
+
+
+def garp_frame(src_mac, src_ip, vlan=None):
+    """RFC5227 Gratuitous ARP Request announcing src_ip -> src_mac on the L2 segment."""
+    return arp_request_frame(src_mac, src_ip, src_ip, vlan=vlan)
 
 
 def send_membership(client, row, leave=False):
@@ -54,4 +66,10 @@ def send_membership(client, row, leave=False):
 def send_garp(client, port, src_mac, src_ip, vlan=None):
     from trex.stl.api import Ether
     packet = Ether(garp_frame(src_mac, src_ip, vlan=vlan))
+    client.push_packets(pkts=[packet], ports=[port], force=False)
+
+
+def send_arp_request(client, port, src_mac, src_ip, target_ip, vlan=None):
+    from trex.stl.api import Ether
+    packet = Ether(arp_request_frame(src_mac, src_ip, target_ip, vlan=vlan))
     client.push_packets(pkts=[packet], ports=[port], force=False)

@@ -23,7 +23,7 @@ interface ProtocolsProps {
   onResolveArp: (announceStreams: boolean) => Promise<unknown>;
   onStartPeriodicArp: (params: {
     interval: number;
-    duration: number;
+    duration: number | null;
     announce_streams: boolean;
   }) => Promise<unknown>;
   onStopPeriodicArp: (ports?: number[]) => Promise<unknown>;
@@ -54,6 +54,7 @@ export default function Protocols({
 
   // ARP / GARP periodic controls
   const [arpInterval, setArpInterval] = useState(30);
+  const [arpContinuous, setArpContinuous] = useState(true);
   const [arpDuration, setArpDuration] = useState(300);
   const [announceStreams, setAnnounceStreams] = useState(true);
 
@@ -76,7 +77,9 @@ export default function Protocols({
   const arpIntervalError =
     !Number.isFinite(arpInterval) || arpInterval < 5 || arpInterval > 120 ? '5–120 s.' : null;
   const arpDurationError =
-    !Number.isFinite(arpDuration) || arpDuration < 5 || arpDuration > 300 ? '5–300 s.' : null;
+    !arpContinuous && (!Number.isFinite(arpDuration) || arpDuration < 5 || arpDuration > 86400)
+      ? '5–86,400 s.'
+      : null;
 
   const canJoin = !disabled && !groupError && !vlanError && !intervalError && !durationError;
   const canStartArp =
@@ -161,19 +164,33 @@ export default function Protocols({
                 </label>
 
                 <label className="field">
-                  <span>Keepalive duration (s)</span>
-                  <input
-                    type="number"
-                    min={5}
-                    max={300}
-                    aria-label="ARP keepalive duration"
-                    className={`mono ${arpDurationError ? 'invalid' : ''}`}
-                    value={arpDuration}
-                    disabled={disabled}
-                    onChange={(e) => setArpDuration(Number(e.target.value))}
-                  />
+                  <span>Keepalive duration</span>
+                  <div className="frame-size-row">
+                    <label className="check-line compact-check">
+                      <input
+                        type="checkbox"
+                        checked={arpContinuous}
+                        disabled={disabled}
+                        onChange={(e) => setArpContinuous(e.target.checked)}
+                      />
+                      <span>Until Stop</span>
+                    </label>
+                    {!arpContinuous && (
+                      <input
+                        type="number"
+                        min={5}
+                        max={86400}
+                        aria-label="ARP keepalive duration"
+                        className={`mono ${arpDurationError ? 'invalid' : ''}`}
+                        value={arpDuration}
+                        disabled={disabled}
+                        onChange={(e) => setArpDuration(Number(e.target.value))}
+                      />
+                    )}
+                  </div>
                   <small className={arpDurationError ? 'field-error' : ''}>
-                    {arpDurationError ?? 'Auto-stops on expiry (max 300 s)'}
+                    {arpDurationError ??
+                      (arpContinuous ? 'Runs until Stop / Release' : '5–86,400 s bounded timer')}
                   </small>
                 </label>
               </div>
@@ -185,8 +202,8 @@ export default function Protocols({
                   disabled={disabled}
                   onChange={(e) => setAnnounceStreams(e.target.checked)}
                 />
-                <span>Announce enabled IPv4 stream source IPs via GARP</span>
-                <small>incl. stream VLANs</small>
+                <span>Include enabled IPv4 stream source IPs</span>
+                <small>GW-ARP + GARP</small>
               </label>
 
               <div className="protocol-actions">
@@ -197,7 +214,7 @@ export default function Protocols({
                   onClick={() =>
                     void onStartPeriodicArp({
                       interval: arpInterval,
-                      duration: arpDuration,
+                      duration: arpContinuous ? null : arpDuration,
                       announce_streams: announceStreams,
                     })
                   }
@@ -217,8 +234,9 @@ export default function Protocols({
               </div>
 
               <p className="protocol-caveat">
-                STL Start automatically resolves base + VLAN gateway ARP and announces stream GARPs.
-                Periodic keepalive sends GARP while running (and also refreshes gateway ARP when idle).
+                Sends gateway-targeted ARP requests (tpa=gateway) plus GARP via push_packets while
+                running so switches (e.g. Junos) refresh or re-learn ARP entries instead of aging
+                them out during long tests.
               </p>
 
               {arpSchedules.length > 0 ? (
@@ -228,7 +246,7 @@ export default function Protocols({
                       <tr>
                         <th>Port / Source</th>
                         <th>Every</th>
-                        <th>Cycles / GARPs</th>
+                        <th>Cycles / Probes</th>
                         <th>Expires</th>
                         <th aria-label="Action" />
                       </tr>
@@ -238,12 +256,15 @@ export default function Protocols({
                         <tr key={a.port}>
                           <td className="mono">
                             <strong>P{a.port}</strong> · {a.source}
+                            {a.auto_run && <span className="flows-chip">auto</span>}
                           </td>
                           <td className="mono">{a.interval}s</td>
                           <td className="mono">
                             {a.cycles} / {a.garps_sent}
                           </td>
-                          <td className="mono">{formatClock(a.expires)}</td>
+                          <td className="mono">
+                            {a.expires == null ? 'Until Stop' : formatClock(a.expires)}
+                          </td>
                           <td className="cell-actions">
                             <button
                               type="button"

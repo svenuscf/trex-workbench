@@ -408,7 +408,15 @@ def test_single_and_multi_burst_demo_completion(client):
 
 def test_garp_and_tagged_igmp_wire_format():
     import ipaddress
-    from backend.protocols import garp_frame, igmp_frame
+    from backend.protocols import arp_request_frame, garp_frame, igmp_frame
+    req = arp_request_frame('02:00:00:00:00:01', '10.0.0.2', '10.0.0.1')
+    assert len(req) == 60
+    assert req[:6] == b'\xff\xff\xff\xff\xff\xff'
+    assert req[12:14] == b'\x08\x06'
+    assert req[20:22] == b'\x00\x01'  # ARP Request
+    assert req[28:32] == ipaddress.IPv4Address('10.0.0.2').packed
+    assert req[38:42] == ipaddress.IPv4Address('10.0.0.1').packed
+
     wire = garp_frame('02:00:00:00:00:01', '10.0.0.2')
     assert len(wire) == 60
     assert wire[:6] == b'\xff\xff\xff\xff\xff\xff'
@@ -449,13 +457,24 @@ def test_periodic_arp_schedule_and_vlan_resolve(client):
     client.post('/api/profile', json={'streams': [
         {'id': 1, 'port': 0, 'pg_id': 4001, 'src_ip': '10.0.0.5', 'dst_ip': '20.0.0.5', 'vlan': 100},
     ]})
-    sched = client.post('/api/arp/schedule', json={'ports': [0], 'interval': 15, 'duration': 60, 'announce_streams': True})
+    # Continuous keepalive (duration=None -> expires=None) sends GW-ARP + GARP per target
+    sched = client.post('/api/arp/schedule', json={'ports': [0], 'interval': 15, 'duration': None, 'announce_streams': True})
     assert sched.status_code == 200
     assert len(sched.json()['arp_schedules']) == 1
+    assert sched.json()['arp_schedules'][0]['expires'] is None
     assert sched.json()['arp_schedules'][0]['cycles'] == 1
-    assert sched.json()['arp_schedules'][0]['garps_sent'] == 2  # base port IP + stream IP
+    assert sched.json()['arp_schedules'][0]['garps_sent'] == 4  # 2 targets * (GW-ARP + GARP)
     api.bench.arp_schedules[0]['next'] = 0
     api.bench.protocol_tick()
     assert api.bench.arp_schedules[0]['cycles'] == 2
     assert client.post('/api/arp/stop', json={'ports': [0]}).json()['arp_schedules'] == []
+
+    # Continuous STL run automatically starts & cleans up continuous ARP keepalive
+    client.post('/api/profile', json={'continuous': True, 'arp_keepalive': True, 'streams': [
+        {'id': 1, 'port': 0, 'pg_id': 4001, 'src_ip': '10.0.0.2', 'dst_ip': '20.0.0.2'},
+    ]})
+    started = client.post('/api/start', json={'confirmation': 'START'}).json()
+    assert len(started['arp_schedules']) == 1 and started['arp_schedules'][0]['auto_run'] is True
+    stopped = client.post('/api/stop', json={}).json()
+    assert stopped['arp_schedules'] == []
 

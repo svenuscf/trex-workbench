@@ -8,6 +8,7 @@ interface RunControlProps {
   selectedPorts: number[];
   duration: number;
   continuous: boolean;
+  arpKeepalive: boolean;
   limits: Limits;
   dirty: boolean;
   owned: boolean;
@@ -17,6 +18,7 @@ interface RunControlProps {
   busy: string;
   validationCount: number;
   onChangeContinuous: (continuous: boolean) => void;
+  onChangeArpKeepalive: (enabled: boolean) => void;
   onChangeDuration: (duration: number) => void;
   onChangeArmed: (armed: boolean) => void;
   onRequestStart: () => void;
@@ -31,6 +33,7 @@ export default function RunControl({
   selectedPorts,
   duration,
   continuous,
+  arpKeepalive,
   limits,
   dirty,
   owned,
@@ -40,6 +43,7 @@ export default function RunControl({
   busy,
   validationCount,
   onChangeContinuous,
+  onChangeArpKeepalive,
   onChangeDuration,
   onChangeArmed,
   onRequestStart,
@@ -132,10 +136,24 @@ export default function RunControl({
         </div>
 
         {continuous && (
-          <p className="continuous-note">
-            Continuous passes <code>duration=-1</code> and runs until Stop. Closing this browser tab
-            does not stop traffic; graceful backend shutdown does.
-          </p>
+          <>
+            <p className="continuous-note">
+              Continuous passes <code>duration=-1</code> and runs until Stop. Closing this browser
+              tab does not stop traffic; graceful backend shutdown does.
+            </p>
+            {mode === 'STL' && (
+              <label className="check-line">
+                <input
+                  type="checkbox"
+                  checked={arpKeepalive}
+                  disabled={frozen}
+                  onChange={(e) => onChangeArpKeepalive(e.target.checked)}
+                />
+                <span>Auto gateway ARP keepalive (every 30 s)</span>
+                <small>prevents DUT ARP timeout</small>
+              </label>
+            )}
+          </>
         )}
 
         <ol className="checklist" aria-label="Pre-flight checklist">
