@@ -216,9 +216,9 @@ export const TRAFFIC_PRESETS: TrafficPreset[] = [
     mode: 'ASTF',
     category: 'Stateful',
     title: 'HTTP Small (1 KiB)',
-    summary: '100 CPS · 256 clients · 1,024 B TCP response',
+    summary: '100 CPS · 1 client IP (single-subnet safe) · 1 KiB response',
     build: () => [
-      { name: 'HTTP Small 1 KiB', protocol: 'TCP', latency: false, cps: 100, flows: 256, response_bytes: 1024, dst_port: 80 },
+      { name: 'HTTP Small 1 KiB', protocol: 'TCP', latency: false, cps: 100, flows: 1, response_bytes: 1024, dst_port: 80 },
     ],
   },
   {
@@ -226,17 +226,17 @@ export const TRAFFIC_PRESETS: TrafficPreset[] = [
     mode: 'ASTF',
     category: 'Stateful',
     title: 'HTTP Medium (16 KiB)',
-    summary: '50 CPS · 512 clients · 16,384 B TCP response',
+    summary: '50 CPS · 1 client IP · 16,384 B TCP response',
     build: () => [
-      { name: 'HTTP Medium 16 KiB', protocol: 'TCP', latency: false, cps: 50, flows: 512, response_bytes: 16384, dst_port: 8080 },
+      { name: 'HTTP Medium 16 KiB', protocol: 'TCP', latency: false, cps: 50, flows: 1, response_bytes: 16384, dst_port: 8080 },
     ],
   },
   {
     id: 'astf-http-heavy',
     mode: 'ASTF',
     category: 'Stateful',
-    title: 'HTTP Heavy (64 KiB)',
-    summary: '20 CPS · 256 clients · 65,536 B TCP response',
+    title: 'HTTP Heavy (64 KiB · Routed Pool)',
+    summary: '20 CPS · 256 client IPs (requires routed return) · 64 KiB response',
     build: () => [
       { name: 'HTTP Heavy 64 KiB', protocol: 'TCP', latency: false, cps: 20, flows: 256, response_bytes: 65536, dst_port: 8443 },
     ],

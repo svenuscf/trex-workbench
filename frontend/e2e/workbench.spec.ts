@@ -97,7 +97,6 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
 
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 1 streams/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
-    await page.getByLabel(/Arm this synthetic demo run/i).check();
     await page.locator('.status-strip').getByRole('button', { name: /Start STL/i }).click();
     await page.getByRole('dialog').getByRole('button', { name: /^Start run$/i }).click();
     await expect(page.getByText(/Completed finite burst · synthetic result/i)).toBeVisible({
@@ -147,8 +146,7 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
 
-    // Arm and test Escape cancels confirmation modal
-    await page.getByLabel(/Arm this synthetic demo run/i).check();
+    // Test Escape cancels confirmation modal
     await page.locator('.run-panel').getByRole('button', { name: /Start STL run/i }).click();
     const modal = page.getByRole('dialog');
     await expect(modal).toBeVisible();
@@ -182,7 +180,6 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await page.getByRole('button', { name: /^Continuous$/i }).click();
     await page.locator('.status-strip').getByRole('button', { name: /Compile \(2\)/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
-    await page.getByLabel(/Arm this synthetic demo run/i).check();
     await page.locator('.status-strip').getByRole('button', { name: /Start STL/i }).click();
     await page.getByRole('dialog').getByRole('button', { name: /^Start run$/i }).click();
     await expect(page.locator('.status-strip .run-pill')).toContainText('RUNNING');

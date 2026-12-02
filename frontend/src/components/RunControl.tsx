@@ -13,14 +13,12 @@ interface RunControlProps {
   dirty: boolean;
   owned: boolean;
   ready: boolean;
-  armed: boolean;
   frozen: boolean;
   busy: string;
   validationCount: number;
   onChangeContinuous: (continuous: boolean) => void;
   onChangeArpKeepalive: (enabled: boolean) => void;
   onChangeDuration: (duration: number) => void;
-  onChangeArmed: (armed: boolean) => void;
   onRequestStart: () => void;
   onStop: () => void;
 }
@@ -38,14 +36,12 @@ export default function RunControl({
   dirty,
   owned,
   ready,
-  armed,
   frozen,
   busy,
   validationCount,
   onChangeContinuous,
   onChangeArpKeepalive,
   onChangeDuration,
-  onChangeArmed,
   onRequestStart,
   onStop,
 }: RunControlProps) {
@@ -59,12 +55,11 @@ export default function RunControl({
 
   const steps = [
     { label: 'Engine connected', done: state.connected },
-    { label: 'Test ports acquired', done: owned },
+    { label: 'Ports acquired', done: owned },
     {
       label: 'Profile compiled',
       done: !dirty && Boolean(state.profile) && validationCount === 0,
     },
-    { label: 'Run armed', done: armed || state.running },
   ];
 
   return (
@@ -201,25 +196,11 @@ export default function RunControl({
           />
         </div>
 
-        <label className={`arm-box ${armed ? 'armed' : ''}`}>
-          <input
-            type="checkbox"
-            checked={armed}
-            disabled={!ready || state.running}
-            onChange={(e) => onChangeArmed(e.target.checked)}
-          />
-          <span>
-            {state.driver === 'demo'
-              ? 'Arm this synthetic demo run'
-              : 'I confirm these are isolated, authorized lab test ports'}
-          </span>
-        </label>
-
         <div className="run-buttons">
           <button
             type="button"
             className="button start"
-            disabled={!ready || !armed || state.running || Boolean(busy)}
+            disabled={!ready || state.running || Boolean(busy)}
             onClick={onRequestStart}
           >
             <Play size={15} aria-hidden="true" />

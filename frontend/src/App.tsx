@@ -67,7 +67,6 @@ export default function App() {
   const [activeId, setActiveId] = useState<number>(1);
   const [editorOpen, setEditorOpen] = useState<boolean>(true);
   const [dirty, setDirty] = useState<boolean>(true);
-  const [armed, setArmed] = useState<boolean>(false);
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
   const [switchModalTarget, setSwitchModalTarget] = useState<Mode | null>(null);
   const [busy, setBusy] = useState<string>('');
@@ -186,7 +185,6 @@ export default function App() {
 
   function markDraft() {
     setDirty(true);
-    setArmed(false);
   }
 
   async function act(path: string, body: unknown = {}, label = path): Promise<Snapshot | undefined> {
@@ -213,7 +211,6 @@ export default function App() {
       setDriver(nextDriver);
       setMode(nextMode);
       setDirty(true);
-      setArmed(false);
       const linked = result.ports.filter((p) => p.link).map((p) => p.id);
       if (linked.length > 0) setSelected(linked);
       return result;
@@ -240,7 +237,6 @@ export default function App() {
     setActiveId(nextDraft.streams[0]?.id ?? 1);
     setEditorOpen(true);
     setDirty(true);
-    setArmed(false);
   }
 
   async function handleConfirmEngineSwitch() {
@@ -256,7 +252,6 @@ export default function App() {
       setActiveId(nextDraft.streams[0]?.id ?? 1);
       setEditorOpen(true);
       setDirty(true);
-      setArmed(false);
       const linked = result.ports.filter((p) => p.link).map((p) => p.id);
       if (linked.length > 0) setSelected(linked);
     }
@@ -270,7 +265,6 @@ export default function App() {
       setActiveId(nextDraft.streams[0]?.id ?? 1);
       setEditorOpen(true);
       setDirty(true);
-      setArmed(false);
     }
   }
 
@@ -282,7 +276,6 @@ export default function App() {
       setActiveId(nextDraft.streams[0]?.id ?? 1);
       setEditorOpen(true);
       setDirty(true);
-      setArmed(false);
     }
   }
 
@@ -411,10 +404,7 @@ export default function App() {
 
   async function handleStart() {
     setConfirmOpen(false);
-    const result = await act('start', { confirmation: 'START' }, 'start');
-    if (result) {
-      setArmed(false);
-    }
+    await act('start', { confirmation: 'START' }, 'start');
   }
 
   async function handleExportReport() {
@@ -478,7 +468,6 @@ export default function App() {
         setEditorOpen(true);
         setSelected(candidate.ports);
         setDirty(true);
-        setArmed(false);
         setActionError('');
       } catch (e) {
         setActionError(`Cannot load profile: ${(e as Error).message}`);
@@ -527,7 +516,6 @@ export default function App() {
             state={state}
             dirty={dirty}
             ready={ready}
-            armed={armed}
             owned={owned}
             writeable={writeable}
             frozen={frozen}
@@ -639,7 +627,6 @@ export default function App() {
               onAcquire={() => void act('acquire', { ports: selected }, 'acquire')}
               onRelease={() => {
                 setDirty(true);
-                setArmed(false);
                 void act('release', {}, 'release');
               }}
             />
@@ -710,7 +697,6 @@ export default function App() {
                   dirty={dirty}
                   owned={owned}
                   ready={ready}
-                  armed={armed}
                   frozen={frozen}
                   busy={busy}
                   validationCount={validationIssues.length}
@@ -726,7 +712,6 @@ export default function App() {
                     setDraft((p) => ({ ...p, duration }));
                     markDraft();
                   }}
-                  onChangeArmed={setArmed}
                   onRequestStart={() => setConfirmOpen(true)}
                   onStop={() => void act('stop')}
                 />

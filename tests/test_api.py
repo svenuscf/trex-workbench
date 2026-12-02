@@ -599,20 +599,23 @@ def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(c
         started = False
         cleared = 0
         loaded = 0
+        start_kwargs = None
         def get_port_info(self):
             return [{'index': 0, 'link': 'UP', 'status': 'IDLE'}, {'index': 1, 'link': 'UP', 'status': 'IDLE'}]
         def get_acquired_ports(self): return [0, 1]
         def is_traffic_active(self, ports=None): return {0, 1} if self.started else set()
         def clear_profile(self): self.cleared += 1
         def load_profile(self, profile): self.loaded += 1
-        def start(self, **kw): self.started = True
+        def start(self, **kw):
+            self.start_kwargs = kw
+            self.started = True
         def stop(self, **kw): self.started = False
         def get_tg_names(self): return ['stream-1'] if self.started else []
         def get_stats(self, ports):
             return {
                 'global': {'cpu_util': 4.2, 'tx_cps': 125.5, 'active_flows': 48},
                 'total': {'tx_pps': 500, 'rx_pps': 500, 'opackets': 1000, 'ipackets': 1000},
-                'traffic': {'client': {'m_active_flows': 48, 'm_est_flows': 45, 'tcps_connects': 300, 'tcps_closed': 252, 'tcps_drops': 1}, 'server': {}},
+                'traffic': {'client': {'m_active_flows': 48, 'm_est_flows': 45, 'tcps_connects': 300, 'tcps_closed': 252, 'tcps_drops': 1, 'tcps_testdrops': 2}, 'server': {}},
                 'latency': [],
                 0: {'opackets': 500, 'ipackets': 500},
                 1: {'opackets': 500, 'ipackets': 500},
@@ -622,7 +625,8 @@ def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(c
             return {'stream-1': {'client': {
                 'm_active_flows': 48, 'm_est_flows': 45, 'm_traffic_duration': 2.0,
                 'tcps_connattempt': 250, 'tcps_connects': 248, 'tcps_closed': 200,
-                'tcps_drops': 1, 'tcps_rexmttimeo': 2, 'tcps_sndpack': 500, 'tcps_rcvpack': 498,
+                'tcps_drops': 1, 'tcps_testdrops': 2, 'tcps_rexmttimeo': 2, 'tcps_rexmttimeo_syn': 5,
+                'tcps_sndpack': 500, 'tcps_rcvpack': 498,
                 'm_tx_pps_r': 250.0, 'm_rx_pps_r': 249.0,
             }}}
 
@@ -632,22 +636,23 @@ def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(c
 
     # Compile before start: get_tg_names() is empty -> must NOT crash with ASTFErrorBadTG
     compiled = client.post('/api/profile', json={
-        'protocol': 'TCP', 'latency': False,
+        'protocol': 'TCP', 'latency': False, 'continuous': True,
         'streams': [{'id': 1, 'pg_id': 1001, 'protocol': 'TCP', 'latency': False, 'dst_port': 80, 'cps': 100, 'flows': 1}],
     })
     assert compiled.status_code == 200
     assert live.cleared == 1 and live.loaded == 1
     assert compiled.json()['stream_stats'][0]['available'] is False
 
-    # After start: get_tg_names() populates -> CPS, holding sessions, opened/closed, drops reported
+    # After start: e_duration must be 0 so continuous ASTF does not self-abort at 5s
     started = client.post('/api/start', json={'confirmation': 'START'})
     assert started.status_code == 200
+    assert live.start_kwargs['duration'] == -1 and live.start_kwargs['e_duration'] == 0
     data = started.json()
     assert data['metrics']['cps'] == 125.5
     assert data['metrics']['active_flows'] == 48
     assert data['metrics']['established_flows'] == 45
     assert data['metrics']['sessions_opened'] == 300
-    assert data['metrics']['session_drops'] == 1
+    assert data['metrics']['session_drops'] == 3
     row = data['stream_stats'][0]
     assert row['available'] is True
     assert row['cps'] == pytest.approx(125.0)
@@ -655,6 +660,6 @@ def test_live_astf_compile_syncs_tg_names_and_reports_cps_and_holding_sessions(c
     assert row['established_flows'] == 45
     assert row['sessions_opened'] == 248
     assert row['sessions_closed'] == 200
-    assert row['session_drops'] == 1
-    assert row['retransmits'] == 2
+    assert row['session_drops'] == 3
+    assert row['retransmits'] == 7
 

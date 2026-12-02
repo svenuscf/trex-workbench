@@ -820,7 +820,7 @@ class Bench:
             else:
                 self.client.start(mult=1, duration=-1 if self.profile.continuous else self.profile.duration,
                                   client_mask=sum(1 << p for p in self.profile.ports if p % 2 == 0),
-                                  e_duration=5, t_duration=5)
+                                  e_duration=0, t_duration=5)
         self.running = True
         self.started = self.previous_tick = time.monotonic()
         self.demo_counts = {}
@@ -966,6 +966,8 @@ class Bench:
                 (client_traffic.get("tcps_drops") or 0)
                 + (client_traffic.get("tcps_conndrops") or 0)
                 + (client_traffic.get("tcps_timeoutdrop") or 0)
+                + (client_traffic.get("tcps_keepdrops") or 0)
+                + (client_traffic.get("tcps_testdrops") or 0)
             )
             metrics = {"tx_pps": total.get("tx_pps", 0), "rx_pps": total.get("rx_pps", 0),
                        "tx_bps": total.get("tx_bps_L1", total.get("tx_bps", 0)), "rx_bps": total.get("rx_bps_L1", total.get("rx_bps", 0)),
@@ -1005,12 +1007,19 @@ class Bench:
                         elif client_stats.get("m_traffic_duration"):
                             tg_cps = max(0.0, attempts / float(client_stats["m_traffic_duration"]))
                         self.astf_prev_tg[tg_name] = (now, float(attempts))
-                    has_drops = any(k in client_stats for k in ("tcps_drops", "tcps_conndrops", "tcps_timeoutdrop"))
+                    has_drops = any(k in client_stats for k in ("tcps_drops", "tcps_conndrops", "tcps_timeoutdrop", "tcps_keepdrops", "tcps_testdrops"))
                     tg_drops = (
                         (client_stats.get("tcps_drops") or 0)
                         + (client_stats.get("tcps_conndrops") or 0)
                         + (client_stats.get("tcps_timeoutdrop") or 0)
+                        + (client_stats.get("tcps_keepdrops") or 0)
+                        + (client_stats.get("tcps_testdrops") or 0)
                     ) if has_drops else None
+                    has_retx = any(k in client_stats for k in ("tcps_rexmttimeo", "tcps_rexmttimeo_syn"))
+                    tg_retx = (
+                        (client_stats.get("tcps_rexmttimeo") or 0)
+                        + (client_stats.get("tcps_rexmttimeo_syn") or 0)
+                    ) if has_retx else None
                     stream_stats.append(row | {"available": bool(group),
                         "tx_pps": client_stats.get("m_tx_pps_r"),
                         "rx_pps": client_stats.get("m_rx_pps_r"),
@@ -1025,7 +1034,7 @@ class Bench:
                         "sessions_opened": client_stats.get("tcps_connects"),
                         "sessions_closed": client_stats.get("tcps_closed"),
                         "session_drops": tg_drops,
-                        "retransmits": client_stats.get("tcps_rexmttimeo"),
+                        "retransmits": tg_retx,
                         "raw": group})
                 raw["workbench_template_stats"] = groups
             active = bool(set(self.client.get_active_ports()) & set(self.profile.ports)) if self.mode == "STL" and self.profile else self._astf_active(port_ids) if self.mode == "ASTF" else False

@@ -75,7 +75,7 @@ export function seedStreams(mode: Mode): Stream[] {
         name: 'TCP application 1',
         protocol: 'TCP',
         latency: false,
-        flows: 256,
+        flows: 1,
       },
       1,
       0,

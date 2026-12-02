@@ -7,7 +7,6 @@ interface StatusStripProps {
   state: Snapshot;
   dirty: boolean;
   ready: boolean;
-  armed: boolean;
   owned: boolean;
   writeable: boolean;
   frozen: boolean;
@@ -65,7 +64,6 @@ export default function StatusStrip({
   state,
   dirty,
   ready,
-  armed,
   owned,
   writeable,
   frozen,
@@ -110,11 +108,9 @@ export default function StatusStrip({
         ? 'Step 2 · Acquire ports'
         : validationCount > 0
           ? `${validationCount} config ${validationCount === 1 ? 'issue' : 'issues'}`
-          : dirty || !state.profile
-            ? 'Step 3 · Compile'
-            : !armed
-              ? 'Step 4 · Arm run'
-              : 'Ready to start';
+        : dirty || !state.profile
+          ? 'Step 3 · Compile'
+          : 'Ready to start';
 
   return (
     <section className="status-strip" aria-label="Live telemetry and run controls">
@@ -252,14 +248,12 @@ export default function StatusStrip({
             <button
               type="button"
               className="button small start"
-              disabled={!ready || !armed || Boolean(busy)}
+              disabled={!ready || Boolean(busy)}
               onClick={onRequestStart}
               title={
                 !ready
                   ? 'Acquire ports and compile configuration first'
-                  : !armed
-                    ? 'Tick the Arm confirmation in Run Control to enable Start'
-                    : `Start ${continuous ? 'continuous' : `${duration}s`} ${mode} run`
+                  : `Start ${continuous ? 'continuous' : `${duration}s`} ${mode} run`
               }
             >
               <Play size={13} aria-hidden="true" />
