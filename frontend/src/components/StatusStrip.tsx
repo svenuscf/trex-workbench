@@ -1,6 +1,6 @@
 import { Activity, Layers3, Play, Square } from 'lucide-react';
-import type { Mode, Snapshot } from '../types';
-import { compact, formatElapsed } from '../api';
+import type { Counter, Mode, Snapshot } from '../types';
+import { compact, formatElapsed, formatNumber } from '../api';
 
 interface StatusStripProps {
   mode: Mode;
@@ -19,6 +19,45 @@ interface StatusStripProps {
   onCompile: () => void;
   onRequestStart: () => void;
   onStop: () => void;
+}
+
+function summarizeDrops(streams: Counter[]) {
+  let txPkts = 0;
+  let rxPkts = 0;
+  let dropPkts = 0;
+  let dropPps = 0;
+  let seqDropped = 0;
+  let hasPkts = false;
+  let hasRate = false;
+  let hasSeq = false;
+
+  for (const r of streams) {
+    if (r.tx_packets != null && r.rx_packets != null) {
+      hasPkts = true;
+      txPkts += r.tx_packets;
+      rxPkts += r.rx_packets;
+      dropPkts += r.drop_packets ?? Math.max(0, r.tx_packets - r.rx_packets);
+    }
+    if (r.tx_pps != null && r.rx_pps != null) {
+      hasRate = true;
+      dropPps += r.drop_rate_pps ?? Math.max(0, r.tx_pps - r.rx_pps);
+    }
+    const seq = r.seq_dropped ?? (r.latency ? r.latency_errors?.dropped : undefined);
+    if (seq != null) {
+      hasSeq = true;
+      seqDropped += seq;
+    }
+  }
+  const lossPct = hasPkts && txPkts > 0 ? (dropPkts / txPkts) * 100 : null;
+  return { hasPkts, hasRate, hasSeq, txPkts, rxPkts, dropPkts, dropPps, seqDropped, lossPct };
+}
+
+function formatLossPct(pct: number | null): string {
+  if (pct == null) return '—';
+  if (pct === 0) return '0%';
+  if (pct < 0.001) return '<0.001%';
+  if (pct < 0.1) return `${pct.toFixed(3)}%`;
+  return `${pct.toFixed(2)}%`;
 }
 
 export default function StatusStrip({
@@ -50,6 +89,16 @@ export default function StatusStrip({
 
   const txMbps = stats?.tx_bps != null ? stats.tx_bps / 1e6 : null;
   const rxMbps = stats?.rx_bps != null ? stats.rx_bps / 1e6 : null;
+  const drops = summarizeDrops(state.stream_stats ?? []);
+
+  const dropSeverity =
+    !drops.hasPkts
+      ? ''
+      : (drops.hasSeq && drops.seqDropped > 0) || (drops.lossPct ?? 0) >= 0.05
+        ? 'text-danger'
+        : drops.dropPkts > 0
+          ? 'text-warn'
+          : 'text-good';
 
   const stepText = state.running
     ? state.profile?.continuous
@@ -88,6 +137,21 @@ export default function StatusStrip({
           <small className="kpi-sub mono">{compact(stats?.rx_pps, ' pps')}</small>
         </div>
 
+        <div
+          className="kpi-cell"
+          title="Per-PG stream drops (Tx minus Rx packets and live drop rate). Small deltas during an active run can be packets in flight; Seq count reflects true sequence-gap drops on latency-enabled streams."
+        >
+          <span className="kpi-label">{mode === 'STL' ? 'PG drops / rate' : 'TCP pkt Δ'}</span>
+          <strong className={`kpi-value mono ${dropSeverity}`}>
+            {drops.hasPkts ? formatLossPct(drops.lossPct) : '—'}
+          </strong>
+          <small className="kpi-sub mono">
+            {drops.hasPkts
+              ? `${compact(drops.dropPkts)} pkts${drops.hasRate ? ` · ${formatNumber(drops.dropPps, 1, 1)} pps` : ''}${drops.hasSeq ? ` · Seq ${drops.seqDropped}` : ''}`
+              : 'No PG counters'}
+          </small>
+        </div>
+
         <div className="kpi-cell">
           <span className="kpi-label">{mode === 'STL' ? 'Mean latency' : 'Active flows'}</span>
           <strong className="kpi-value mono">
@@ -98,7 +162,7 @@ export default function StatusStrip({
               : compact(stats?.active_flows)}
           </strong>
           <small className="kpi-sub">
-            {mode === 'STL' ? 'UDP PG latency' : 'Client TCP flows'}
+            {mode === 'STL' ? 'Latency-enabled PGs' : 'Client TCP flows'}
           </small>
         </div>
 
@@ -142,11 +206,7 @@ export default function StatusStrip({
               }
             >
               <Layers3 size={14} aria-hidden="true" />
-              <span>
-                {busy === 'apply'
-                  ? 'Compiling…'
-                  : `Compile (${enabledCount})`}
-              </span>
+              <span>{busy === 'apply' ? 'Compiling…' : `Compile (${enabledCount})`}</span>
             </button>
           )}
 

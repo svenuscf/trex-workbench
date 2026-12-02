@@ -767,13 +767,24 @@ class Bench:
                     self.demo_counts[entry.id] = self.demo_counts.get(entry.id, 0.0) + pps * seconds
                     current = pps * (1 + .015 * math.sin(elapsed * 2 + entry.id)) if self.running else 0
                 count = int(self.demo_counts.get(entry.id, 0.0))
-                stream_stats.append(row | {"available": True, "tx_pps": current, "rx_pps": current * .999,
-                    "tx_bps": current * (entry.frame_size + 20) * 8, "rx_bps": current * (entry.frame_size + 20) * 8 * .999,
-                    "tx_packets": count, "rx_packets": int(count * .999),
-                    "latency_us": 14.2 + entry.id * .3 if count > 0 and row["latency"] else None,
-                    "jitter_us": .6 if count > 0 and row["latency"] else None,
+                rx_count = int(count * .999)
+                drop_count = max(0, count - rx_count)
+                rx_current = current * .999
+                mean_lat = 14.2 + entry.id * .3 if count > 0 and row["latency"] else None
+                stream_stats.append(row | {"available": True, "tx_pps": current, "rx_pps": rx_current,
+                    "tx_bps": current * (entry.frame_size + 20) * 8, "rx_bps": rx_current * (entry.frame_size + 20) * 8,
+                    "tx_packets": count, "rx_packets": rx_count,
+                    "drop_packets": drop_count,
+                    "loss_pct": (drop_count / count * 100.0) if count > 0 else None,
+                    "drop_rate_pps": max(0.0, current - rx_current),
+                    "seq_dropped": drop_count if row["latency"] else None,
+                    "latency_us": mean_lat,
+                    "jitter_us": .6 if mean_lat is not None else None,
+                    "latency_min_us": round(mean_lat - 2.1, 1) if mean_lat is not None else None,
+                    "latency_max_us": round(mean_lat + 6.4, 1) if mean_lat is not None else None,
                     "active_flows": min(entry.flows, entry.cps * 2) if self.running and self.mode == "ASTF" else 0,
-                    "latency_errors": {}, "raw": {"source": "synthetic"}})
+                    "latency_errors": {"dropped": drop_count, "out_of_order": 0, "dup": 0} if row["latency"] else {},
+                    "raw": {"source": "synthetic"}})
             if self.running and all_bursts_done:
                 self.running = False
                 self.last_result = "Completed finite burst · synthetic result"

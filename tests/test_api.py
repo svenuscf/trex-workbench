@@ -170,14 +170,21 @@ def test_astf_multiple_templates_and_associations(client):
 
 def test_live_pg_counter_normalization():
     from backend.traffic import stl_counter
-    raw = {'flow_stats': {1001: {'tx_pkts': {0: 100, 'total': 100}, 'rx_pkts': {1: 99, 'total': 99}, 'tx_pps': {'total': 10}}},
-           'latency': {1001: {'latency': {'average': 12, 'jitter': .4}, 'err_cntrs': {'dropped': 1}}}}
-    result = stl_counter({'pg_id': 1001}, raw)
+    raw = {'flow_stats': {1001: {'tx_pkts': {0: 100, 'total': 100}, 'rx_pkts': {1: 99, 'total': 99},
+                                 'tx_pps': {'total': 100}, 'rx_pps': {'total': 98}}},
+           'latency': {1001: {'latency': {'average': 12, 'jitter': .4, 'total_min': 8, 'total_max': 25},
+                              'err_cntrs': {'dropped': 1, 'out_of_order': 0, 'dup': 0}}}}
+    result = stl_counter({'pg_id': 1001, 'latency': True}, raw)
     assert result['tx_packets'] == 100 and result['rx_packets'] == 99
+    assert result['drop_packets'] == 1
+    assert result['loss_pct'] == pytest.approx(1.0)
+    assert result['drop_rate_pps'] == 2.0
+    assert result['seq_dropped'] == 1
     assert result['rx_by_port'][1] == 99
     assert result['latency_us'] == 12
+    assert result['latency_min_us'] == 8 and result['latency_max_us'] == 25
     assert result['rx_bps'] is None
-    assert not stl_counter({'pg_id': 1002}, raw)['available']
+    assert not stl_counter({'pg_id': 1002, 'latency': False}, raw)['available']
 
 
 def test_no_received_packets_has_no_latency_measurement():

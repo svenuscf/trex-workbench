@@ -163,13 +163,29 @@ def pg_total(flow, key):
 def stl_counter(row, raw):
     flow = value(raw.get('flow_stats', {}), row['pg_id'])
     latency = value(raw.get('latency', {}), row['pg_id'])
+    lat_data = latency.get('latency', {}) if isinstance(latency, dict) else {}
+    err_cntrs = latency.get('err_cntrs', {}) if isinstance(latency, dict) else {}
+    tx_pkts = pg_total(flow, 'tx_pkts')
+    rx_pkts = pg_total(flow, 'rx_pkts')
+    tx_pps = pg_total(flow, 'tx_pps')
+    rx_pps = pg_total(flow, 'rx_pps')
+    drop_pkts = max(0, tx_pkts - rx_pkts) if (tx_pkts is not None and rx_pkts is not None) else None
+    loss_pct = (drop_pkts / tx_pkts * 100.0) if (drop_pkts is not None and tx_pkts > 0) else None
+    drop_rate_pps = max(0.0, tx_pps - rx_pps) if (tx_pps is not None and rx_pps is not None) else None
+    seq_dropped = err_cntrs.get('dropped') if (row.get('latency') and isinstance(err_cntrs, dict) and 'dropped' in err_cntrs) else None
     return row | {key: pg_total(flow, source) for key, source in (
         ('tx_packets', 'tx_pkts'), ('rx_packets', 'rx_pkts'),
         ('tx_pps', 'tx_pps'), ('rx_pps', 'rx_pps'),
         ('tx_bps', 'tx_bps_l1'), ('rx_bps', 'rx_bps_l1'))} | {
-        'latency_us': latency.get('latency', {}).get('average') if pg_total(flow, 'rx_pkts') else None,
-        'jitter_us': latency.get('latency', {}).get('jitter') if pg_total(flow, 'rx_pkts') else None,
-        'latency_errors': latency.get('err_cntrs', {}),
+        'drop_packets': drop_pkts,
+        'loss_pct': loss_pct,
+        'drop_rate_pps': drop_rate_pps,
+        'seq_dropped': seq_dropped,
+        'latency_us': lat_data.get('average') if rx_pkts else None,
+        'jitter_us': lat_data.get('jitter') if rx_pkts else None,
+        'latency_min_us': lat_data.get('total_min') if rx_pkts else None,
+        'latency_max_us': lat_data.get('total_max') if rx_pkts else None,
+        'latency_errors': err_cntrs,
         'rx_by_port': flow.get('rx_pkts', {}), 'active_flows': None,
         'available': bool(flow), 'raw': {'flow': flow, 'latency': latency}}
 

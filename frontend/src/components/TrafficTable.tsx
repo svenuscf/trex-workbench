@@ -397,10 +397,21 @@ export default function TrafficTable({
                     <span className={`protocol-tag ${entry.protocol.toLowerCase()}`}>
                       {entry.protocol}
                     </span>
-                    {mode === 'STL' && entry.latency && (
-                      <span className="lat-dot" title="Latency tracking enabled">
-                        LAT
-                      </span>
+                    {mode === 'STL' && entry.protocol !== 'TCP' && (
+                      <button
+                        type="button"
+                        className={`lat-toggle ${entry.latency ? 'on' : 'off'}`}
+                        disabled={frozen}
+                        aria-pressed={entry.latency}
+                        title={
+                          entry.latency
+                            ? 'PG latency & sequence-drop tracking ON (click to disable)'
+                            : 'PG latency & sequence-drop tracking OFF (click to enable)'
+                        }
+                        onClick={() => onUpdateStream(entry.id, { latency: !entry.latency })}
+                      >
+                        {entry.latency ? 'LAT' : 'LAT OFF'}
+                      </button>
                     )}
                   </td>
 

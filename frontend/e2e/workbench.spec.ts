@@ -162,12 +162,21 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
       timeout: 10_000,
     });
 
-    // Stream / PG statistics + inline raw JSON inspection
+    // Stream / PG statistics: Drop rate, Drops/Loss, Seq pill, Min/Max latency, and inline raw JSON
     const statsPanel = page.locator('.stats-panel');
     await statsPanel.getByRole('tab', { name: /Stream \/ PG/i }).click();
     await expect(statsPanel.locator('tbody tr')).toHaveCount(2);
+    await expect(statsPanel.getByText(/loss/i).first()).toBeVisible();
+    await expect(statsPanel.locator('.seq-pill').first()).toBeVisible();
+    await expect(statsPanel.getByText(/min .* · max /i).first()).toBeVisible();
     await statsPanel.getByRole('button', { name: /^Inspect$/i }).first().click();
     await expect(statsPanel.locator('.raw-inspect-box pre')).toContainText('"source": "synthetic"');
+
+    // Toggle latency OFF on row 2 via 1-click LAT button and verify 'Off' tag renders after compile
+    await page.locator('tbody tr.traffic-row').nth(1).locator('.lat-toggle').click();
+    await expect(page.locator('tbody tr.traffic-row').nth(1).locator('.lat-toggle')).toHaveText('LAT OFF');
+    await page.locator('.status-strip').getByRole('button', { name: /Compile \(2\)/i }).click();
+    await expect(statsPanel.locator('.lat-off-tag')).toHaveText('Off');
 
     // Continuous mode -> sticky StatusStrip Stop
     await page.getByRole('button', { name: /^Continuous$/i }).click();

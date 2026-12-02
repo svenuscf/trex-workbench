@@ -77,6 +77,19 @@ interface SessionCountersProps {
 
 export function SessionCounters({ state, busy, onExportReport }: SessionCountersProps) {
   const stats = state.metrics;
+  const pgDrops = (state.stream_stats ?? []).reduce(
+    (acc, r) =>
+      r.tx_packets != null && r.rx_packets != null
+        ? acc + (r.drop_packets ?? Math.max(0, r.tx_packets - r.rx_packets))
+        : acc,
+    0,
+  );
+  const pgTx = (state.stream_stats ?? []).reduce((acc, r) => acc + (r.tx_packets ?? 0), 0);
+  const pgSeqDrops = (state.stream_stats ?? []).reduce(
+    (acc, r) => acc + (r.seq_dropped ?? (r.latency ? r.latency_errors?.dropped ?? 0 : 0)),
+    0,
+  );
+  const hasPg = (state.stream_stats ?? []).some((r) => r.tx_packets != null);
 
   return (
     <section className="panel counters-panel" aria-label="Session aggregate counters">
@@ -96,7 +109,7 @@ export function SessionCounters({ state, busy, onExportReport }: SessionCounters
         </button>
       </div>
 
-      <div className="counter-grid">
+      <div className="counter-grid four-col">
         <div className="counter-box">
           <span>Transmitted packets</span>
           <strong className="mono">{stats ? stats.tx_packets.toLocaleString() : '—'}</strong>
@@ -106,11 +119,20 @@ export function SessionCounters({ state, busy, onExportReport }: SessionCounters
           <strong className="mono">{stats ? stats.rx_packets.toLocaleString() : '—'}</strong>
         </div>
         <div className="counter-box">
-          <span>Counter difference (Tx − Rx)</span>
-          <strong className="mono">
-            {stats ? Math.max(0, stats.tx_packets - stats.rx_packets).toLocaleString() : '—'}
+          <span>PG drops (Tx − Rx)</span>
+          <strong className={`mono ${hasPg && pgDrops > 0 ? 'text-warn' : 'text-good'}`}>
+            {hasPg
+              ? `${pgDrops.toLocaleString()} (${pgTx > 0 ? ((pgDrops / pgTx) * 100).toFixed(3) : '0.000'}%)`
+              : '—'}
           </strong>
-          <small>Not a forwarding loss verdict without a verified loopback topology.</small>
+          <small>Per-PG tagged streams; small running deltas can be in-flight frames.</small>
+        </div>
+        <div className="counter-box">
+          <span>Sequence drops (latency PGs)</span>
+          <strong className={`mono ${hasPg && pgSeqDrops > 0 ? 'text-danger' : 'text-good'}`}>
+            {hasPg ? pgSeqDrops.toLocaleString() : '—'}
+          </strong>
+          <small>Exact sequence-gap drops reported by TRex latency engine.</small>
         </div>
       </div>
 

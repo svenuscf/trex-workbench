@@ -119,6 +119,7 @@ export interface Counter {
   tg_name?: string | null;
   state?: string;
   link?: boolean;
+  latency?: boolean;
   available?: boolean;
   tx_pps?: number | null;
   rx_pps?: number | null;
@@ -126,8 +127,14 @@ export interface Counter {
   rx_bps?: number | null;
   tx_packets?: number | null;
   rx_packets?: number | null;
+  drop_packets?: number | null;
+  loss_pct?: number | null;
+  drop_rate_pps?: number | null;
+  seq_dropped?: number | null;
   latency_us?: number | null;
   jitter_us?: number | null;
+  latency_min_us?: number | null;
+  latency_max_us?: number | null;
   active_flows?: number | null;
   tx_errors?: number | null;
   rx_errors?: number | null;
