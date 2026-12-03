@@ -164,6 +164,8 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     const statsPanel = page.locator('.stats-panel');
     await statsPanel.getByRole('tab', { name: /Stream \/ PG/i }).click();
     await expect(statsPanel.locator('tbody tr')).toHaveCount(2);
+    await expect(statsPanel.getByRole('button', { name: 'Tx / Rx L1', exact: true })).toBeVisible();
+    await expect(statsPanel.getByText(/Mbps|Kbps|Gbps/).first()).toBeVisible();
     await expect(statsPanel.getByText(/loss/i).first()).toBeVisible();
     await expect(statsPanel.locator('.seq-pill').first()).toBeVisible();
     await expect(statsPanel.getByText(/\d+–\d+ µs/).first()).toBeVisible();

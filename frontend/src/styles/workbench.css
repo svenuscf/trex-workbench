@@ -413,7 +413,6 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .data-table th.col-num .sort-th { justify-content: flex-end; width: 100%; }
 .cell-ellipsis { overflow: hidden; text-overflow: ellipsis; }
 .cell-name-clip { display: block; overflow: hidden; text-overflow: ellipsis; }
-.bar-cell.num-bar { justify-content: flex-end; }
 .drop-cell-top.num-align { justify-content: flex-end; }
 
 .col-check { width: 38px; text-align: center; }
@@ -765,9 +764,22 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
 .sort-th.active { color: var(--accent); }
 .state-inline { margin-left: 7px; font-size: 11px; color: var(--muted); font-family: var(--font-mono); }
 
-.bar-cell { display: flex; align-items: center; gap: 8px; }
-.cell-bar { width: 44px; height: 4px; border-radius: 2px; background: var(--inset); overflow: hidden; flex: none; }
+.bar-cell { display: flex; align-items: center; gap: 6px; }
+.bar-cell.num-bar { display: grid; grid-template-columns: 1fr 38px; align-items: center; gap: 6px; }
+.bar-cell.pair-bar { display: grid; grid-template-columns: 16px 76px 38px; align-items: center; gap: 6px; text-align: left; }
+.cell-bar { width: 38px; height: 4px; border-radius: 2px; background: var(--inset); overflow: hidden; flex: none; }
 .cell-bar.tx > div { height: 100%; background: var(--tx); }
+.cell-bar.rx > div { height: 100%; background: var(--rx); }
+
+.pair-stack { display: flex; flex-direction: column; gap: 3px; }
+.pair-line { display: grid; grid-template-columns: 16px 1fr; align-items: center; gap: 6px; color: var(--text); font-size: 11.5px; text-align: left; }
+.dir-tag {
+  font-size: 9px; font-weight: 700; line-height: 1; padding: 2px 0; width: 16px; text-align: center;
+  border-radius: 3px; border: 1px solid var(--line); background: var(--inset);
+  flex: none;
+}
+.dir-tag.tx { color: var(--tx); border-color: rgba(34, 211, 238, 0.35); }
+.dir-tag.rx { color: var(--rx); border-color: rgba(167, 139, 250, 0.4); }
 
 .raw-inspect-row > td { padding: 0 !important; white-space: normal !important; background: var(--inset); }
 .raw-inspect-box { padding: 12px 16px; border-top: 1px solid var(--line); }

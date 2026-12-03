@@ -165,6 +165,15 @@ export function formatNumber(value: number | null | undefined, scale = 1, maxFra
   return new Intl.NumberFormat('en', { maximumFractionDigits: maxFrac }).format(value / scale);
 }
 
+export function formatBitrate(bps: number | null | undefined): string {
+  if (bps == null || Number.isNaN(bps)) return '—';
+  if (bps <= 0) return '0.00 Mbps';
+  if (bps >= 1e9) return `${(bps / 1e9).toFixed(2)} Gbps`;
+  if (bps >= 1e6) return `${(bps / 1e6).toFixed(2)} Mbps`;
+  if (bps >= 1e3) return `${(bps / 1e3).toFixed(1)} Kbps`;
+  return `${bps.toFixed(0)} bps`;
+}
+
 export function formatClock(epochSeconds: number): string {
   if (!epochSeconds) return '—';
   return new Date(epochSeconds * 1000).toLocaleTimeString([], { hour12: false });

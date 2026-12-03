@@ -1,6 +1,6 @@
 import { Activity, Layers3, Play, Square } from 'lucide-react';
 import type { Counter, Mode, Snapshot } from '../types';
-import { compact, formatElapsed, formatNumber } from '../api';
+import { compact, formatBitrate, formatElapsed, formatNumber } from '../api';
 
 interface StatusStripProps {
   mode: Mode;
@@ -85,8 +85,8 @@ export default function StatusStrip({
       : 0
     : Math.min(100, (elapsed / Math.max(1, targetDuration)) * 100);
 
-  const txMbps = stats?.tx_bps != null ? stats.tx_bps / 1e6 : null;
-  const rxMbps = stats?.rx_bps != null ? stats.rx_bps / 1e6 : null;
+  const txBps = stats?.tx_bps ?? null;
+  const rxBps = stats?.rx_bps ?? null;
   const drops = summarizeDrops(state.stream_stats ?? []);
 
   const dropSeverity =
@@ -120,7 +120,7 @@ export default function StatusStrip({
             <span className="series-swatch tx" aria-hidden="true" />
             Tx L1
           </span>
-          <strong className="kpi-value mono">{compact(txMbps, ' Mbps')}</strong>
+          <strong className="kpi-value mono">{formatBitrate(txBps)}</strong>
           <small className="kpi-sub mono">{compact(stats?.tx_pps, ' pps')}</small>
         </div>
 
@@ -129,7 +129,7 @@ export default function StatusStrip({
             <span className="series-swatch rx" aria-hidden="true" />
             Rx L1
           </span>
-          <strong className="kpi-value mono">{compact(rxMbps, ' Mbps')}</strong>
+          <strong className="kpi-value mono">{formatBitrate(rxBps)}</strong>
           <small className="kpi-sub mono">{compact(stats?.rx_pps, ' pps')}</small>
         </div>
 

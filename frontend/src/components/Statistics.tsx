@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react';
 import { ArrowUpDown, Check, ChevronDown, ChevronRight, Copy, Search } from 'lucide-react';
 import type { Counter, Driver, Mode } from '../types';
-import { formatNumber } from '../api';
+import { formatBitrate, formatNumber } from '../api';
 
 interface StatisticsProps {
   ports: Counter[];
@@ -142,7 +142,7 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
   }, [filteredStreams, sortKey, sortDir]);
 
   const maxPortTxBps = Math.max(1, ...ports.map((p) => p.tx_bps ?? 0));
-  const maxStreamTxPps = Math.max(1, ...streams.map((s) => s.tx_pps ?? 0));
+  const maxStreamTxBps = Math.max(1, ...streams.map((s) => s.tx_bps ?? 0));
 
   const copyJson = (id: number, payload: unknown) => {
     navigator.clipboard
@@ -282,14 +282,14 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
             </colgroup>
           ) : mode === 'STL' ? (
             <colgroup>
-              <col style={{ width: '17.5%' }} />
-              <col style={{ width: '7.5%' }} />
-              <col style={{ width: '14%' }} />
-              <col style={{ width: '9.5%' }} />
+              <col style={{ width: '15.5%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '14.5%' }} />
+              <col style={{ width: '12%' }} />
               <col style={{ width: '11%' }} />
               <col style={{ width: '10%' }} />
               <col style={{ width: '12.5%' }} />
-              <col style={{ width: '10%' }} />
+              <col style={{ width: '9.5%' }} />
               <col style={{ width: '8%' }} />
             </colgroup>
           ) : (
@@ -313,8 +313,8 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                 <th>Link / State</th>
                 <SortHeader label="Tx pps" column="tx_pps" className="tx" numeric />
                 <SortHeader label="Rx pps" column="rx_pps" className="rx" numeric />
-                <SortHeader label="Tx Mbps L1" column="tx_bps" className="tx" numeric />
-                <SortHeader label="Rx Mbps L1" column="rx_bps" className="rx" numeric />
+                <SortHeader label="Tx L1" column="tx_bps" className="tx" numeric />
+                <SortHeader label="Rx L1" column="rx_bps" className="rx" numeric />
                 <SortHeader label="Tx pkts" column="tx_packets" numeric />
                 <SortHeader label="Rx pkts" column="rx_packets" numeric />
                 <th className="col-num">Tx − Rx Δ</th>
@@ -324,9 +324,9 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
               <tr>
                 <SortHeader label="Stream / Tx port" column="id" />
                 <th>PG / ID</th>
-                <SortHeader label="Tx pps" column="tx_pps" className="tx" numeric />
-                <SortHeader label="Rx pps" column="rx_pps" className="rx" numeric />
-                <SortHeader label="Tx / Rx pkts" column="tx_packets" numeric />
+                <SortHeader label="Tx / Rx L1" column="tx_bps" className="tx" />
+                <SortHeader label="Tx / Rx pps" column="tx_pps" />
+                <SortHeader label="Tx / Rx pkts" column="tx_packets" />
                 <SortHeader label="Drop rate" column="drop_rate_pps" numeric />
                 <SortHeader label="Drops / Loss" column="drop_packets" numeric />
                 <SortHeader label="Latency µs" column="latency_us" numeric />
@@ -340,8 +340,8 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                 <SortHeader label="Holding" column="active_flows" className="rx" numeric />
                 <SortHeader label="Opened / Closed" column="sessions_opened" numeric />
                 <SortHeader label="Drops / Retx" column="session_drops" numeric />
-                <SortHeader label="Tx / Rx pkts" column="tx_packets" numeric />
-                <SortHeader label="Tx / Rx pps" column="tx_pps" numeric />
+                <SortHeader label="Tx / Rx pkts" column="tx_packets" />
+                <SortHeader label="Tx / Rx pps" column="tx_pps" />
                 <th className="col-actions">Raw</th>
               </tr>
             )}
@@ -370,13 +370,13 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                       <td className="mono col-num">{formatFixed(p.rx_pps, 1, 1)}</td>
                       <td className="mono col-num">
                         <div className="bar-cell num-bar">
-                          <span>{formatFixed(p.tx_bps, 1e6, 2)}</span>
+                          <span>{formatBitrate(p.tx_bps)}</span>
                           <div className="cell-bar tx" aria-hidden="true">
                             <div style={{ width: `${barPct}%` }} />
                           </div>
                         </div>
                       </td>
-                      <td className="mono col-num">{formatFixed(p.rx_bps, 1e6, 2)}</td>
+                      <td className="mono col-num">{formatBitrate(p.rx_bps)}</td>
                       <td className="mono col-num">{formatNumber(p.tx_packets, 1, 0)}</td>
                       <td className="mono col-num">{formatNumber(p.rx_packets, 1, 0)}</td>
                       <td className="col-num">{renderPortDelta(p.tx_packets, p.rx_packets)}</td>
@@ -390,8 +390,8 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                   const rowId = r.id ?? 0;
                   const isOpen = expandedId === rowId;
                   const barPct =
-                    r.tx_pps != null && r.tx_pps > 0
-                      ? Math.min(100, (r.tx_pps / maxStreamTxPps) * 100)
+                    r.tx_bps != null && r.tx_bps > 0
+                      ? Math.min(100, (r.tx_bps / maxStreamTxBps) * 100)
                       : 0;
                   const m = deriveStreamMetrics(r);
                   const dropCls =
@@ -425,22 +425,51 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                         </td>
                         {mode === 'STL' ? (
                           <>
-                            <td className="mono col-num">
-                              <div className="bar-cell num-bar">
-                                <span>{formatFixed(r.tx_pps, 1, 1)}</span>
-                                {r.tx_pps != null && (
+                            <td className="mono">
+                              <div className="pair-stack">
+                                <div className="bar-cell pair-bar">
+                                  <span className="dir-tag tx">T</span>
+                                  <strong className="tx">{formatBitrate(r.tx_bps)}</strong>
                                   <div className="cell-bar tx" aria-hidden="true">
                                     <div style={{ width: `${barPct}%` }} />
                                   </div>
-                                )}
+                                </div>
+                                <div className="bar-cell pair-bar">
+                                  <span className="dir-tag rx">R</span>
+                                  <strong className="rx">{formatBitrate(r.rx_bps)}</strong>
+                                  <div className="cell-bar rx" aria-hidden="true">
+                                    <div
+                                      style={{
+                                        width: `${r.rx_bps != null && r.rx_bps > 0 ? Math.min(100, (r.rx_bps / maxStreamTxBps) * 100) : 0}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
                               </div>
                             </td>
-                            <td className="mono col-num">{formatFixed(r.rx_pps, 1, 1)}</td>
-                            <td className="mono col-num">
-                              <div>{formatNumber(r.tx_packets, 1, 0)}</div>
-                              <small className="cell-sub">
-                                Rx {formatNumber(r.rx_packets, 1, 0)}
-                              </small>
+                            <td className="mono">
+                              <div className="pair-stack">
+                                <div className="pair-line">
+                                  <span className="dir-tag tx">T</span>
+                                  <span>{formatFixed(r.tx_pps, 1, 1)}</span>
+                                </div>
+                                <div className="pair-line">
+                                  <span className="dir-tag rx">R</span>
+                                  <span>{formatFixed(r.rx_pps, 1, 1)}</span>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="mono">
+                              <div className="pair-stack">
+                                <div className="pair-line">
+                                  <span className="dir-tag tx">T</span>
+                                  <span>{formatNumber(r.tx_packets, 1, 0)}</span>
+                                </div>
+                                <div className="pair-line">
+                                  <span className="dir-tag rx">R</span>
+                                  <span>{formatNumber(r.rx_packets, 1, 0)}</span>
+                                </div>
+                              </div>
                             </td>
 
                             <td className="mono col-num">
@@ -554,15 +583,29 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                                 retx {formatNumber(r.retransmits, 1, 0)}
                               </small>
                             </td>
-                            <td className="mono col-num">
-                              <div>{formatNumber(r.tx_packets, 1, 0)}</div>
-                              <small className="cell-sub">
-                                Rx {formatNumber(r.rx_packets, 1, 0)}
-                              </small>
+                            <td className="mono">
+                              <div className="pair-stack">
+                                <div className="pair-line">
+                                  <span className="dir-tag tx">T</span>
+                                  <span>{formatNumber(r.tx_packets, 1, 0)}</span>
+                                </div>
+                                <div className="pair-line">
+                                  <span className="dir-tag rx">R</span>
+                                  <span>{formatNumber(r.rx_packets, 1, 0)}</span>
+                                </div>
+                              </div>
                             </td>
-                            <td className="mono col-num">
-                              <div>{formatFixed(r.tx_pps, 1, 1)}</div>
-                              <small className="cell-sub">Rx {formatFixed(r.rx_pps, 1, 1)}</small>
+                            <td className="mono">
+                              <div className="pair-stack">
+                                <div className="pair-line">
+                                  <span className="dir-tag tx">T</span>
+                                  <span>{formatFixed(r.tx_pps, 1, 1)}</span>
+                                </div>
+                                <div className="pair-line">
+                                  <span className="dir-tag rx">R</span>
+                                  <span>{formatFixed(r.rx_pps, 1, 1)}</span>
+                                </div>
+                              </div>
                             </td>
                           </>
                         )}
