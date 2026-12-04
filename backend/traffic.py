@@ -1,5 +1,6 @@
 """Profile compilation and counter normalization. No engine lifecycle operations."""
 import ipaddress
+import math
 
 
 def resolve_gateways(client, ports, vlans_by_port=None):
@@ -160,6 +161,152 @@ def pg_total(flow, key):
     return sum(values) if values else None
 
 
+def _finite_num(val):
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
+
+
+def bucket_upper_us(start_us: int) -> int:
+    """Upper bound (microseconds) of a Cisco TRex logarithmic histogram bucket."""
+    if start_us <= 0:
+        return 10
+    return start_us + (10 ** (len(str(start_us)) - 1))
+
+
+def summarize_latency_histogram(raw_hist, total_min=None, total_max=None):
+    """Normalize a TRex logarithmic latency histogram and estimate percentiles.
+
+    TRex groups packet latencies into logarithmic microsecond bins:
+      0 -> [0, 10), 10 -> [10, 20), ..., 90 -> [90, 100), 100 -> [100, 200), ...
+    Percentiles are linearly interpolated within the matching bucket and clamped
+    to [total_min, total_max] when those measured bounds fall inside that bucket.
+    """
+    empty = {
+        'buckets': [],
+        'samples': 0,
+        'p50': None,
+        'p95': None,
+        'p99': None,
+        'p999': None,
+    }
+    if not isinstance(raw_hist, dict) or not raw_hist:
+        return empty
+
+    parsed = []
+    for k, v in raw_hist.items():
+        try:
+            start = int(k)
+        except (TypeError, ValueError):
+            continue
+        if start < 0 or isinstance(v, bool) or not isinstance(v, (int, float)):
+            continue
+        count = int(v)
+        if count > 0:
+            parsed.append((start, bucket_upper_us(start), count))
+
+    if not parsed:
+        return empty
+
+    parsed.sort(key=lambda item: item[0])
+    total = sum(item[2] for item in parsed)
+    t_min = _finite_num(total_min)
+    t_max = _finite_num(total_max)
+
+    buckets = []
+    cum = 0
+    for start, end, count in parsed:
+        cum += count
+        buckets.append({
+            'start_us': start,
+            'end_us': end,
+            'count': count,
+            'pct': round((count / total) * 100.0, 3),
+            'cum_pct': round((cum / total) * 100.0, 3),
+        })
+
+    def percentile(q: float) -> float:
+        target = (q / 100.0) * total
+        seen = 0
+        for start, end, count in parsed:
+            if seen + count >= target:
+                frac = max(0.0, min(1.0, (target - seen) / count))
+                lo = float(start)
+                hi = float(end)
+                if t_min is not None and start <= t_min <= end:
+                    lo = max(lo, t_min)
+                if t_max is not None and start <= t_max <= end:
+                    hi = min(hi, t_max)
+                if hi < lo:
+                    lo, hi = float(start), float(end)
+                return round(lo + frac * (hi - lo), 1)
+            seen += count
+        last_start, last_end, _ = parsed[-1]
+        if t_max is not None and last_start <= t_max <= last_end:
+            return round(t_max, 1)
+        return float(last_end)
+
+    return {
+        'buckets': buckets,
+        'samples': total,
+        'p50': percentile(50.0),
+        'p95': percentile(95.0),
+        'p99': percentile(99.0),
+        'p999': percentile(99.9),
+    }
+
+
+def demo_latency_histogram(rx_count: int, stream_id: int = 1):
+    """Build a deterministic synthetic TRex latency histogram summing to rx_count."""
+    if rx_count <= 0:
+        return {
+            'buckets': [],
+            'samples': 0,
+            'min_us': None,
+            'max_us': None,
+            'last_max_us': None,
+            'p50': None,
+            'p95': None,
+            'p99': None,
+            'p999': None,
+            'raw_histogram': {},
+        }
+
+    # Right-skewed switch/router profile across authentic TRex bucket boundaries.
+    if stream_id % 2 == 1:
+        weights = [(0, 0.06), (10, 0.56), (20, 0.24), (30, 0.09), (40, 0.034), (50, 0.0115), (100, 0.004), (200, 0.0005)]
+    else:
+        weights = [(0, 0.04), (10, 0.48), (20, 0.30), (30, 0.11), (40, 0.045), (50, 0.018), (100, 0.006), (200, 0.001)]
+
+    raw_hist = {}
+    allocated = 0
+    for start, w in weights:
+        cnt = int(rx_count * w)
+        if cnt > 0:
+            raw_hist[start] = cnt
+            allocated += cnt
+    # Place any rounding remainder into the modal 10-20 us bucket so totals match rx_count.
+    remainder = rx_count - allocated
+    if remainder > 0:
+        raw_hist[10] = raw_hist.get(10, 0) + remainder
+
+    keys = sorted(raw_hist.keys())
+    lowest = keys[0]
+    highest = keys[-1]
+    min_us = round(lowest + (8.2 if lowest == 0 else 1.4 + (stream_id % 3) * 0.3), 1)
+    max_us = round(highest + (bucket_upper_us(highest) - highest) * 0.62, 1)
+    last_max_us = round(max(min_us, max_us - (bucket_upper_us(highest) - highest) * 0.22), 1)
+
+    summary = summarize_latency_histogram(raw_hist, total_min=min_us, total_max=max_us)
+    return summary | {
+        'min_us': min_us,
+        'max_us': max_us,
+        'last_max_us': last_max_us,
+        'raw_histogram': raw_hist,
+    }
+
+
 def stl_counter(row, raw):
     flow = value(raw.get('flow_stats', {}), row['pg_id'])
     latency = value(raw.get('latency', {}), row['pg_id'])
@@ -173,6 +320,19 @@ def stl_counter(row, raw):
     loss_pct = (drop_pkts / tx_pkts * 100.0) if (drop_pkts is not None and tx_pkts > 0) else None
     drop_rate_pps = max(0.0, tx_pps - rx_pps) if (tx_pps is not None and rx_pps is not None) else None
     seq_dropped = err_cntrs.get('dropped') if (row.get('latency') and isinstance(err_cntrs, dict) and 'dropped' in err_cntrs) else None
+
+    has_lat = bool(row.get('latency') and rx_pkts)
+    lat_avg = _finite_num(lat_data.get('average')) if has_lat else None
+    lat_jit = _finite_num(lat_data.get('jitter')) if has_lat else None
+    lat_min = _finite_num(lat_data.get('total_min')) if has_lat else None
+    lat_max = _finite_num(lat_data.get('total_max')) if has_lat else None
+    lat_last_max = _finite_num(lat_data.get('last_max')) if has_lat else None
+    hist_summary = (
+        summarize_latency_histogram(lat_data.get('histogram'), total_min=lat_min, total_max=lat_max)
+        if has_lat
+        else summarize_latency_histogram({})
+    )
+
     return row | {key: pg_total(flow, source) for key, source in (
         ('tx_packets', 'tx_pkts'), ('rx_packets', 'rx_pkts'),
         ('tx_pps', 'tx_pps'), ('rx_pps', 'rx_pps'),
@@ -181,10 +341,17 @@ def stl_counter(row, raw):
         'loss_pct': loss_pct,
         'drop_rate_pps': drop_rate_pps,
         'seq_dropped': seq_dropped,
-        'latency_us': lat_data.get('average') if rx_pkts else None,
-        'jitter_us': lat_data.get('jitter') if rx_pkts else None,
-        'latency_min_us': lat_data.get('total_min') if rx_pkts else None,
-        'latency_max_us': lat_data.get('total_max') if rx_pkts else None,
+        'latency_us': lat_avg,
+        'jitter_us': lat_jit,
+        'latency_min_us': lat_min,
+        'latency_max_us': lat_max,
+        'latency_last_max_us': lat_last_max,
+        'latency_p50_us': hist_summary['p50'],
+        'latency_p95_us': hist_summary['p95'],
+        'latency_p99_us': hist_summary['p99'],
+        'latency_p999_us': hist_summary['p999'],
+        'latency_samples': hist_summary['samples'],
+        'latency_histogram': hist_summary['buckets'],
         'latency_errors': err_cntrs,
         'rx_by_port': flow.get('rx_pkts', {}), 'active_flows': None,
         'available': bool(flow), 'raw': {'flow': flow, 'latency': latency}}

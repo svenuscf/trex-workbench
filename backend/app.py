@@ -917,7 +917,7 @@ class Bench:
         now = time.monotonic()
         elapsed = max(0, now - self.started) if self.started else 0
         ports = self.ports()
-        from .traffic import port_counter, stl_counter
+        from .traffic import demo_latency_histogram, port_counter, stl_counter
         stream_stats = []
         if self.driver == "demo":
             p = self.profile
@@ -952,10 +952,18 @@ class Bench:
                 rx_count = int(count * .999)
                 drop_count = max(0, count - rx_count)
                 rx_current = current * .999
-                mean_lat = 14.2 + entry.id * .3 if count > 0 and row["latency"] else None
+                demo_hist = demo_latency_histogram(rx_count, entry.id) if (rx_count > 0 and row["latency"]) else demo_latency_histogram(0, entry.id)
+                if demo_hist["samples"] > 0:
+                    weighted_sum = sum(
+                        ((b["start_us"] + b["end_us"]) * 0.5) * b["count"]
+                        for b in demo_hist["buckets"]
+                    )
+                    mean_lat = round(weighted_sum / demo_hist["samples"], 1)
+                else:
+                    mean_lat = None
                 astf_cps = (entry.cps * (1 + .02 * math.sin(elapsed * 2 + entry.id))) if (self.running and self.mode == "ASTF") else 0.0
                 astf_holding = min(entry.flows, int(entry.cps * 2)) if (self.running and self.mode == "ASTF") else 0
-                astf_opened = int(entry.cps * eff_elapsed) if (self.mode == "ASTF" and (self.running or self.started > 0)) else 0
+                astf_opened = int(entry.cps * eff_elapsed) if (self.running and self.mode == "ASTF" or (self.mode == "ASTF" and self.started > 0)) else 0
                 astf_closed = max(0, astf_opened - astf_holding) if self.mode == "ASTF" else 0
                 stream_stats.append(row | {"available": True, "tx_pps": current, "rx_pps": rx_current,
                     "tx_bps": current * (entry.frame_size + 20) * 8, "rx_bps": rx_current * (entry.frame_size + 20) * 8,
@@ -965,9 +973,16 @@ class Bench:
                     "drop_rate_pps": max(0.0, current - rx_current),
                     "seq_dropped": drop_count if row["latency"] else None,
                     "latency_us": mean_lat,
-                    "jitter_us": .6 if mean_lat is not None else None,
-                    "latency_min_us": round(mean_lat - 2.1, 1) if mean_lat is not None else None,
-                    "latency_max_us": round(mean_lat + 6.4, 1) if mean_lat is not None else None,
+                    "jitter_us": round(1.8 + (entry.id % 3) * 0.4, 1) if mean_lat is not None else None,
+                    "latency_min_us": demo_hist["min_us"],
+                    "latency_max_us": demo_hist["max_us"],
+                    "latency_last_max_us": demo_hist["last_max_us"],
+                    "latency_p50_us": demo_hist["p50"],
+                    "latency_p95_us": demo_hist["p95"],
+                    "latency_p99_us": demo_hist["p99"],
+                    "latency_p999_us": demo_hist["p999"],
+                    "latency_samples": demo_hist["samples"],
+                    "latency_histogram": demo_hist["buckets"],
                     "cps": astf_cps if self.mode == "ASTF" else None,
                     "active_flows": astf_holding if self.mode == "ASTF" else 0,
                     "established_flows": int(astf_holding * .95) if self.mode == "ASTF" else None,
@@ -976,7 +991,7 @@ class Bench:
                     "session_drops": 0 if self.mode == "ASTF" else None,
                     "retransmits": 0 if self.mode == "ASTF" else None,
                     "latency_errors": {"dropped": drop_count, "out_of_order": 0, "dup": 0} if row["latency"] else {},
-                    "raw": {"source": "synthetic"}})
+                    "raw": {"source": "synthetic", "histogram": demo_hist["raw_histogram"]}})
             if self.running and all_bursts_done:
                 self.running = False
                 self.last_result = "Completed finite burst · synthetic result"

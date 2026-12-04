@@ -15,7 +15,7 @@ The web UI uses React/TypeScript and a Python/FastAPI adapter to the official TR
 - Built-in traffic stream presets (IMIX Standard, Bidirectional UDP Latency, ICMPv4 Ping, Jumbo 9000 B, TCP SYN Sweep, Microburst Buffer Stress, Single Burst Counter Proof, Multicast UDP `239.1.1.1`, IPv6 UDP, ICMPv6 Echo, and ASTF HTTP Small/Medium/Heavy).
 - Multiple ASTF TCP request/response templates, named template groups, client pools, CPS and response payload sizes.
 - Non-forced port acquisition; compile and confirmation before Start; **Timed** and **Continuous** runs; manual Stop.
-- Per-port and per-PG/template statistics, interactive throughput chart with hover inspection and pause, inline raw-counter JSON inspection, JSON profiles and snapshot reports.
+- Per-port and per-PG/template statistics, interactive throughput chart with hover inspection and pause, per-PG STL latency distribution histograms with Linear/Log Y-axis, CDF curve and bucket-interpolated percentiles (`p50`/`p95`/`p99`/`p99.9`), inline raw-counter JSON inspection, JSON profiles and snapshot reports.
 - Automatic IPv4 gateway ARP preparation (including stream VLANs) + Gratuitous ARP (GARP) announcements for stream source IPs, manual Resolve ARP, and bounded periodic ARP/GARP keepalive schedules.
 - Expandable port-protocol controls for periodic IGMPv2 report generation (optional 802.1Q VLAN tag): Join, periodic unsolicited reports, per-row Leave and session expiry.
 - Read-only terminal monitor, including per-port and per-stream counters.
@@ -113,8 +113,7 @@ The development baseline includes 43 passing API/protocol tests and 8 Playwright
 
 Ordered roughly from fastest incremental wins to deeper commercial-tester parity:
 
-1. **Telemetry & packet-craft quick wins (STL):**
-   - **Per-PG latency histogram charts** (visualizing TRex's existing microsecond histogram buckets alongside min/mean/max/jitter).
+1. **Packet-craft & header quick wins (STL):**
    - **QoS & encapsulation headers:** `DSCP / ToS / ECN` marking (for QoS/RoCE testing), `QinQ` (802.1ad outer + inner VLAN), `VXLAN` outer encapsulation, `TTL / Hop-Limit`, and optional `src / dst MAC` overrides.
 2. **Endpoint Groups (Device Groups) → Traffic Items:**
    - Separate reusable L2/L3 **Endpoint Groups** (port, VLAN, CIDR/host range, gateway, ARP/GARP, IGMP) from the **Traffic Matrix**, allowing Traffic Items to bind `Source Group ↔ Destination Group` (1:1, bidirectional pairs, or full mesh) with automatic STL stream and PG ID generation.

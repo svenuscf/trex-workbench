@@ -737,3 +737,103 @@ def test_live_astf_running_uses_profile_state_when_is_traffic_active_returns_emp
     assert live.stopped == 1
     assert stopped['running'] is False
 
+
+def test_latency_histogram_buckets_and_percentiles():
+    from backend.traffic import bucket_upper_us, summarize_latency_histogram
+
+    assert bucket_upper_us(0) == 10
+    assert bucket_upper_us(10) == 20
+    assert bucket_upper_us(90) == 100
+    assert bucket_upper_us(100) == 200
+    assert bucket_upper_us(900) == 1000
+    assert bucket_upper_us(1000) == 2000
+
+    # Mixed int/str keys, zero and invalid entries filtered out
+    summary = summarize_latency_histogram(
+        {'0': 50, 10: 600, 20: 250, '30': 80, 100: 19, 200: 1, 90: 0, -5: 10},
+        total_min=7.5,
+        total_max=245.0,
+    )
+    assert summary['samples'] == 1000
+    assert [b['start_us'] for b in summary['buckets']] == [0, 10, 20, 30, 100, 200]
+    assert [b['end_us'] for b in summary['buckets']] == [10, 20, 30, 40, 200, 300]
+    assert summary['buckets'][-1]['cum_pct'] == pytest.approx(100.0)
+    assert 7.5 <= summary['p50'] <= summary['p95'] <= summary['p99'] <= summary['p999'] <= 245.0
+    # 500th sample sits at 450/600 = 75% into [10, 20) -> 17.5 us
+    assert summary['p50'] == pytest.approx(17.5)
+    # 950th sample sits at 50/80 = 62.5% into [30, 40) -> 36.2 / 36.3 us
+    assert 36.0 <= summary['p95'] <= 36.5
+    # 990th sample sits at 10/19 into [100, 200) -> ~152.6 us
+    assert 150.0 <= summary['p99'] <= 155.0
+    # 999th sample sits at 19/19 -> 200.0 us
+    assert summary['p999'] == pytest.approx(200.0)
+
+    empty = summarize_latency_histogram({})
+    assert empty['samples'] == 0 and empty['buckets'] == []
+    assert empty['p50'] is None and empty['p99'] is None
+
+
+def test_stl_counter_normalizes_trex_histogram_and_stat_not_available():
+    from backend.traffic import stl_counter
+
+    class FakeStatNotAvailable:
+        pass
+
+    row = {'id': 1, 'name': 'Latency PG', 'port': 0, 'pg_id': 1001, 'stream_id': 0, 'latency': True}
+    # Zero Rx packets -> all latency stats unavailable (None), empty histogram
+    zero_raw = {
+        'flow_stats': {1001: {'tx_pkts': {'total': 100}, 'rx_pkts': {'total': 0}}},
+        'latency': {1001: {
+            'latency': {'average': FakeStatNotAvailable(), 'jitter': FakeStatNotAvailable(),
+                        'total_min': FakeStatNotAvailable(), 'total_max': FakeStatNotAvailable(),
+                        'last_max': FakeStatNotAvailable(), 'histogram': {}},
+            'err_cntrs': {'dropped': 100, 'out_of_order': 0, 'dup': 0},
+        }},
+    }
+    zero_out = stl_counter(row, zero_raw)
+    assert zero_out['latency_us'] is None
+    assert zero_out['latency_p99_us'] is None
+    assert zero_out['latency_samples'] == 0
+    assert zero_out['latency_histogram'] == []
+
+    # Active Rx packets -> normalized buckets + percentiles + last_max
+    live_raw = {
+        'flow_stats': {1001: {'tx_pkts': {'total': 500}, 'rx_pkts': {'total': 500},
+                              'tx_pps': {'total': 500.0}, 'rx_pps': {'total': 500.0}}},
+        'latency': {1001: {
+            'latency': {'average': 21.4, 'jitter': 2.3, 'total_min': 11.0, 'total_max': 135.0,
+                        'last_max': 48.0, 'histogram': {10: 350, 20: 120, 30: 25, 100: 5}},
+            'err_cntrs': {'dropped': 0, 'out_of_order': 0, 'dup': 0},
+        }},
+    }
+    live_out = stl_counter(row, live_raw)
+    assert live_out['latency_us'] == pytest.approx(21.4)
+    assert live_out['latency_last_max_us'] == pytest.approx(48.0)
+    assert live_out['latency_samples'] == 500
+    assert len(live_out['latency_histogram']) == 4
+    assert 11.0 <= live_out['latency_p50_us'] <= live_out['latency_p95_us'] <= live_out['latency_p99_us'] <= 135.0
+
+
+def test_demo_run_emits_consistent_per_pg_latency_histogram(client):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [
+        {'id': 1, 'port': 0, 'pg_id': 4001, 'rate': 2000, 'latency': True},
+        {'id': 2, 'port': 1, 'pg_id': 4002, 'rate': 2000, 'latency': False},
+    ]
+    assert client.post('/api/profile', json={'duration': 5, 'streams': streams}).status_code == 200
+    assert client.post('/api/start', json={'confirmation': 'START'}).json()['running']
+    api.bench.started -= 1.0
+    api.bench.previous_tick -= 1.0
+    state = client.get('/api/state').json()
+    s1, s2 = state['stream_stats']
+    assert s1['latency_samples'] == s1['rx_packets'] > 0
+    assert sum(b['count'] for b in s1['latency_histogram']) == s1['latency_samples']
+    assert s1['latency_min_us'] <= s1['latency_p50_us'] <= s1['latency_p95_us'] <= s1['latency_p99_us'] <= s1['latency_p999_us'] <= s1['latency_max_us']
+    assert s1['latency_last_max_us'] is not None
+    # Latency disabled stream must have no histogram or percentiles
+    assert s2['latency_samples'] == 0
+    assert s2['latency_histogram'] == []
+    assert s2['latency_p50_us'] is None and s2['latency_p99_us'] is None
+
+

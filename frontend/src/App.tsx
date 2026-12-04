@@ -29,6 +29,7 @@ import TrafficTable from './components/TrafficTable';
 import ThroughputChart from './components/ThroughputChart';
 import RunControl from './components/RunControl';
 import Statistics from './components/Statistics';
+import LatencyHistogram from './components/LatencyHistogram';
 import EventLog from './components/EventLog';
 import { SessionCounters, SystemInfo } from './components/SystemInfo';
 import StartConfirmModal from './components/StartConfirmModal';
@@ -728,6 +729,17 @@ export default function App() {
           {(section === 'workspace' || section === 'results') && (
             <Statistics
               ports={state.port_stats ?? []}
+              streams={state.stream_stats ?? []}
+              mode={state.mode}
+              source={state.driver}
+            />
+          )}
+
+          {(section === 'results' ||
+            (section === 'workspace' &&
+              state.mode === 'STL' &&
+              (state.stream_stats?.length ?? 0) > 0)) && (
+            <LatencyHistogram
               streams={state.stream_stats ?? []}
               mode={state.mode}
               source={state.driver}

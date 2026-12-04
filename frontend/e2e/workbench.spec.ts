@@ -169,8 +169,28 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(statsPanel.getByText(/loss/i).first()).toBeVisible();
     await expect(statsPanel.locator('.seq-pill').first()).toBeVisible();
     await expect(statsPanel.getByText(/\d+–\d+ µs/).first()).toBeVisible();
+    await expect(statsPanel.getByText(/p99 \d+/).first()).toBeVisible();
     await statsPanel.getByRole('button', { name: /^Inspect$/i }).first().click();
+    await expect(statsPanel.locator('.hist-inline-card svg')).toBeVisible();
     await expect(statsPanel.locator('.raw-inspect-box pre')).toContainText('"source": "synthetic"');
+
+    // Dedicated Per-PG Latency Histogram panel: percentiles, Log/Linear scale, CDF toggle, PG switch, bar hover
+    const histPanel = page.locator('.hist-panel');
+    await expect(histPanel).toBeVisible();
+    await expect(histPanel.locator('.hist-kpi')).toHaveCount(10);
+    await expect(histPanel.locator('.hist-bar-group').first()).toBeVisible();
+    await histPanel.getByRole('button', { name: 'Log', exact: true }).click();
+    await expect(histPanel.getByRole('button', { name: 'Log', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await histPanel.getByRole('button', { name: 'Linear', exact: true }).click();
+    const cdfBtn = histPanel.getByRole('button', { name: 'CDF', exact: true });
+    await cdfBtn.click();
+    await expect(cdfBtn).toHaveAttribute('aria-pressed', 'false');
+    await cdfBtn.click();
+    await expect(cdfBtn).toHaveAttribute('aria-pressed', 'true');
+    await histPanel.locator('.hist-bar-group').first().focus();
+    await expect(histPanel.locator('.hist-readout')).toContainText(/Count/i);
+    await histPanel.getByRole('tab').nth(1).click();
+    await expect(histPanel.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'true');
 
     // Toggle latency OFF on row 2 via 1-click LAT button and verify 'Off' tag renders after compile
     await page.locator('tbody tr.traffic-row').nth(1).locator('.lat-toggle').click();

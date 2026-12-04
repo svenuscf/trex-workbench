@@ -118,6 +118,14 @@ export interface ArpScheduleItem {
   expires: number | null;
 }
 
+export interface LatencyBucket {
+  start_us: number;
+  end_us: number;
+  count: number;
+  pct: number;
+  cum_pct: number;
+}
+
 export interface Counter {
   port?: number | null;
   id?: number;
@@ -143,6 +151,13 @@ export interface Counter {
   jitter_us?: number | null;
   latency_min_us?: number | null;
   latency_max_us?: number | null;
+  latency_last_max_us?: number | null;
+  latency_p50_us?: number | null;
+  latency_p95_us?: number | null;
+  latency_p99_us?: number | null;
+  latency_p999_us?: number | null;
+  latency_samples?: number | null;
+  latency_histogram?: LatencyBucket[];
   cps?: number | null;
   active_flows?: number | null;
   established_flows?: number | null;

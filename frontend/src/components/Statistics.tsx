@@ -2,6 +2,7 @@ import { Fragment, useMemo, useState } from 'react';
 import { ArrowUpDown, Check, ChevronDown, ChevronRight, Copy, Search } from 'lucide-react';
 import type { Counter, Driver, Mode } from '../types';
 import { formatBitrate, formatNumber } from '../api';
+import LatencyHistogram from './LatencyHistogram';
 
 interface StatisticsProps {
   ports: Counter[];
@@ -530,13 +531,22 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                                   — (no Rx)
                                 </span>
                               ) : (
-                                <div>
+                                <div
+                                  title={
+                                    r.latency_p99_us != null
+                                      ? `p50 ${formatFixed(r.latency_p50_us, 1, 1)} · p95 ${formatFixed(r.latency_p95_us, 1, 1)} · p99 ${formatFixed(r.latency_p99_us, 1, 1)} · p99.9 ${formatFixed(r.latency_p999_us, 1, 1)} µs (bucket-interpolated)`
+                                      : undefined
+                                  }
+                                >
                                   <strong>
                                     {formatFixed(r.latency_us, 1, 1)} /{' '}
                                     {formatFixed(r.jitter_us, 1, 1)}
                                   </strong>
                                   {m.latMin != null && m.latMax != null && (
                                     <small className="cell-sub">
+                                      {r.latency_p99_us != null
+                                        ? `p99 ${formatNumber(r.latency_p99_us, 1, 0)} · `
+                                        : ''}
                                       {formatNumber(m.latMin, 1, 0)}–{formatNumber(m.latMax, 1, 0)}{' '}
                                       µs
                                     </small>
@@ -631,6 +641,14 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                         <tr className="raw-inspect-row">
                           <td colSpan={9}>
                             <div className="raw-inspect-box">
+                              {mode === 'STL' && r.latency !== false && (
+                                <LatencyHistogram
+                                  streams={[r]}
+                                  mode={mode}
+                                  source={source}
+                                  compact
+                                />
+                              )}
                               <div className="raw-inspect-head">
                                 <strong>Raw counter payload · {r.name}</strong>
                                 <button
