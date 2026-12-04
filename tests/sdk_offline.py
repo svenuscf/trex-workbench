@@ -47,9 +47,14 @@ if __name__ == '__main__':
         api.Stream(id=5, port=1, pg_id=1005, ip_version=6, protocol='UDP', src_ip='fd00:10::2', dst_ip='fd00:20::2',
                    frame_size=128, flows=8, tx_mode='multi_burst', burst_pkts=50, burst_count=4, ibg_us=50000),
         api.Stream(id=6, port=1, pg_id=1006, ip_version=6, protocol='ICMPv6', icmp_type=128,
-                   src_ip='2001:db8:1::2', dst_ip='2001:db8:2::2', frame_size=128)]))
-    assert len(bench.stream_map) == 6
-    print('STL mixed-rate, ICMP, IPv6, Single/Multi-Burst + PG IDs: passed')
+                   src_ip='2001:db8:1::2', dst_ip='2001:db8:2::2', frame_size=128),
+        api.Stream(id=7, port=0, pg_id=1007, protocol='UDP', outer_vlan=100, vlan=200,
+                   dscp=46, ecn=2, ttl=32, src_mac='02:aa:bb:cc:dd:01', dst_mac='02:aa:bb:cc:dd:02', frame_size=128),
+        api.Stream(id=8, port=1, pg_id=1008, protocol='UDP', src_ip='10.10.0.2', dst_ip='10.20.0.2', flows=8,
+                   dscp=26, ecn=2, ttl=64, vxlan_enabled=True, vxlan_vni=10100,
+                   vxlan_src_ip='20.0.0.2', vxlan_dst_ip='10.0.0.2', vxlan_dscp=26, vxlan_ecn=2, frame_size=192)]))
+    assert len(bench.stream_map) == 8
+    print('STL mixed-rate, ICMP, IPv6, Single/Multi-Burst, QinQ, QoS/ECN, MAC, VXLAN + PG IDs: passed')
     bench.mode = 'ASTF'
     bench.apply(api.Profile(protocol='TCP', latency=False, streams=[
         api.Stream(id=1, port=0, pg_id=1001, protocol='TCP', latency=False, dst_port=80, flows=256),

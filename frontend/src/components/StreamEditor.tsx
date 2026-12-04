@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { AlertCircle, ChevronUp, Layers3, SlidersHorizontal, Zap } from 'lucide-react';
+import { AlertCircle, ChevronUp, Layers3, Shield, SlidersHorizontal, Zap } from 'lucide-react';
 import type {
   IpVersion,
   L4Protocol,
@@ -17,6 +17,8 @@ import {
   estimateBurstDurationSec,
   estimateStreamL1Mbps,
   estimateStreamL2Mbps,
+  formatDscpLabel,
+  formatEcnLabel,
   formatNumber,
   minFrameBytes,
 } from '../api';
@@ -33,9 +35,17 @@ interface StreamEditorProps {
   onClose: () => void;
 }
 
-type InspectorTab = 'headers' | 'rate';
+type InspectorTab = 'headers' | 'qos' | 'rate';
 
 const FRAME_PRESETS = [64, 128, 576, 1500, 9000];
+const DSCP_PRESETS = [
+  { label: 'CS0', value: 0 },
+  { label: 'AF21', value: 18 },
+  { label: 'AF31', value: 26 },
+  { label: 'AF41', value: 34 },
+  { label: 'EF', value: 46 },
+  { label: 'CS6', value: 48 },
+];
 
 export default function StreamEditor({
   mode,
@@ -50,14 +60,15 @@ export default function StreamEditor({
 }: StreamEditorProps) {
   const [tab, setTab] = useState<InspectorTab>('headers');
 
-  // Reset to headers tab if ASTF doesn't have burst settings
+  // Reset to headers tab if switching to ASTF while on STL-only QoS tab
   useEffect(() => {
-    if (mode === 'ASTF' && tab !== 'headers' && tab !== 'rate') {
+    if (mode === 'ASTF' && tab === 'qos') {
       setTab('headers');
     }
   }, [mode, tab]);
 
-  const headerIssues = issues.filter((i) => i.tab !== 'rate');
+  const headerIssues = issues.filter((i) => i.tab === 'headers' || !i.tab);
+  const qosIssues = issues.filter((i) => i.tab === 'qos');
   const rateIssues = issues.filter((i) => i.tab === 'rate');
   const fieldError = (field: string): string | undefined =>
     issues.find((i) => i.field === field)?.message;
@@ -107,7 +118,13 @@ export default function StreamEditor({
         : isPortOne
           ? '10.0.0.2'
           : '20.0.0.2';
-    const nextMin = minFrameBytes({ ip_version: nextVer, vlan: stream.vlan, protocol: nextProto });
+    const nextMin = minFrameBytes({
+      ip_version: nextVer,
+      vlan: stream.vlan,
+      outer_vlan: stream.outer_vlan,
+      protocol: nextProto,
+      vxlan_enabled: stream.vxlan_enabled,
+    });
     onUpdate({
       ip_version: nextVer,
       protocol: nextProto,
@@ -134,7 +151,9 @@ export default function StreamEditor({
     const nextMin = minFrameBytes({
       ip_version: stream.ip_version,
       vlan: stream.vlan,
+      outer_vlan: stream.outer_vlan,
       protocol: nextProto,
+      vxlan_enabled: stream.vxlan_enabled,
     });
     if (stream.frame_size < nextMin) patch.frame_size = nextMin;
     onUpdate(patch);
@@ -200,6 +219,23 @@ export default function StreamEditor({
                 </span>
               )}
             </button>
+            {mode === 'STL' && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === 'qos'}
+                className={tab === 'qos' ? 'active' : ''}
+                onClick={() => setTab('qos')}
+              >
+                <Shield size={12} aria-hidden="true" />
+                <span>QoS &amp; Encap</span>
+                {qosIssues.length > 0 && (
+                  <span className="tab-error-dot" aria-label={`${qosIssues.length} QoS or encap issues`}>
+                    {qosIssues.length}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               role="tab"
@@ -529,6 +565,347 @@ export default function StreamEditor({
               </div>
             )}
           </div>
+        ) : tab === 'qos' && mode === 'STL' ? (
+          <div className="inspector-form">
+            <div className="fields three">
+              <div className="field">
+                <span>
+                  DSCP (0–63) ·{' '}
+                  <strong className="mono">
+                    TOS/TC 0x{(((stream.dscp & 0x3f) << 2) | (stream.ecn & 0x03)).toString(16).padStart(2, '0')}
+                  </strong>
+                </span>
+                <div className="frame-size-row">
+                  <input
+                    aria-label="DSCP"
+                    type="number"
+                    min={0}
+                    max={63}
+                    className={`mono ${fieldError('dscp') ? 'invalid' : ''}`}
+                    value={stream.dscp}
+                    disabled={frozen}
+                    onChange={(e) => onUpdate({ dscp: Number(e.target.value) })}
+                  />
+                  <div className="preset-group" role="group" aria-label="DSCP presets">
+                    {DSCP_PRESETS.map((p) => (
+                      <button
+                        key={p.value}
+                        type="button"
+                        className={`preset-btn mono ${stream.dscp === p.value ? 'active' : ''}`}
+                        disabled={frozen}
+                        onClick={() => onUpdate({ dscp: p.value })}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {fieldError('dscp') ? (
+                  <small className="field-error">{fieldError('dscp')}</small>
+                ) : (
+                  <small>{formatDscpLabel(stream.dscp)} · IPv4 TOS / IPv6 Traffic Class</small>
+                )}
+              </div>
+
+              <label className="field">
+                <span>ECN (2-bit)</span>
+                <select
+                  aria-label="ECN"
+                  className={fieldError('ecn') ? 'invalid' : ''}
+                  value={stream.ecn}
+                  disabled={frozen}
+                  onChange={(e) => onUpdate({ ecn: Number(e.target.value) })}
+                >
+                  <option value={0}>0 · Not-ECT</option>
+                  <option value={2}>2 · ECT(0) (RoCEv2 / DCTCP)</option>
+                  <option value={1}>1 · ECT(1) (L4S)</option>
+                  <option value={3}>3 · CE (Congestion Experienced)</option>
+                </select>
+                <small>{formatEcnLabel(stream.ecn)}</small>
+              </label>
+
+              <label className="field">
+                <span>{stream.ip_version === 6 ? 'Hop-Limit (1–255)' : 'IPv4 TTL (1–255)'}</span>
+                <input
+                  aria-label="TTL / Hop-Limit"
+                  type="number"
+                  min={1}
+                  max={255}
+                  className={`mono ${fieldError('ttl') ? 'invalid' : ''}`}
+                  value={stream.ttl}
+                  disabled={frozen}
+                  onChange={(e) => onUpdate({ ttl: Number(e.target.value) })}
+                />
+                {fieldError('ttl') ? (
+                  <small className="field-error">{fieldError('ttl')}</small>
+                ) : (
+                  <small>Default 64 · set 1 for single-hop test</small>
+                )}
+              </label>
+            </div>
+
+            <div className="fields four">
+              <label className="field">
+                <span>802.1ad Outer S-Tag (QinQ)</span>
+                <input
+                  aria-label="802.1ad Outer S-Tag"
+                  type="number"
+                  min={1}
+                  max={4094}
+                  placeholder="None"
+                  className={`mono ${fieldError('outer_vlan') ? 'invalid' : ''}`}
+                  value={stream.outer_vlan ?? ''}
+                  disabled={frozen}
+                  onChange={(e) => {
+                    const outer = e.target.value ? Number(e.target.value) : null;
+                    const inner = outer !== null && stream.vlan === null ? 200 : stream.vlan;
+                    const nextMin = minFrameBytes({
+                      ip_version: stream.ip_version,
+                      vlan: inner,
+                      outer_vlan: outer,
+                      protocol: stream.protocol,
+                      vxlan_enabled: stream.vxlan_enabled,
+                    });
+                    onUpdate({
+                      outer_vlan: outer,
+                      vlan: inner,
+                      frame_size: Math.max(stream.frame_size, nextMin),
+                    });
+                  }}
+                />
+                {fieldError('outer_vlan') ? (
+                  <small className="field-error">{fieldError('outer_vlan')}</small>
+                ) : (
+                  <small>EtherType 0x88a8 · requires inner C-Tag</small>
+                )}
+              </label>
+
+              <label className="field">
+                <span>802.1Q Inner C-Tag</span>
+                <input
+                  aria-label="802.1Q Inner C-Tag"
+                  type="number"
+                  min={1}
+                  max={4094}
+                  placeholder="Untagged"
+                  className={`mono ${fieldError('vlan') ? 'invalid' : ''}`}
+                  value={stream.vlan ?? ''}
+                  disabled={frozen}
+                  onChange={(e) => {
+                    const inner = e.target.value ? Number(e.target.value) : null;
+                    onUpdate({ vlan: inner, ...(inner === null ? { outer_vlan: null } : {}) });
+                  }}
+                />
+                <small>EtherType 0x8100</small>
+              </label>
+
+              <label className="field">
+                <span>Source MAC override</span>
+                <input
+                  aria-label="Source MAC override"
+                  placeholder="Port hardware MAC"
+                  className={`mono ${fieldError('src_mac') ? 'invalid' : ''}`}
+                  value={stream.src_mac ?? ''}
+                  disabled={frozen}
+                  onChange={(e) => onUpdate({ src_mac: e.target.value.trim() || null })}
+                />
+                {fieldError('src_mac') ? (
+                  <small className="field-error">{fieldError('src_mac')}</small>
+                ) : (
+                  <small>Blank = TRex port MAC</small>
+                )}
+              </label>
+
+              <label className="field">
+                <span>Destination MAC override</span>
+                <input
+                  aria-label="Destination MAC override"
+                  placeholder="Resolved gateway MAC"
+                  className={`mono ${fieldError('dst_mac') ? 'invalid' : ''}`}
+                  value={stream.dst_mac ?? ''}
+                  disabled={frozen}
+                  onChange={(e) => onUpdate({ dst_mac: e.target.value.trim() || null })}
+                />
+                {fieldError('dst_mac') ? (
+                  <small className="field-error">{fieldError('dst_mac')}</small>
+                ) : (
+                  <small>Blank = ARP/gateway MAC</small>
+                )}
+              </label>
+            </div>
+
+            <div className="vxlan-box">
+              <div className="vxlan-box-head">
+                <label className="check-inline">
+                  <input
+                    type="checkbox"
+                    aria-label="Enable VXLAN encapsulation"
+                    checked={stream.vxlan_enabled}
+                    disabled={frozen}
+                    onChange={(e) => {
+                      const enabled = e.target.checked;
+                      const isPortOne = stream.port % 2 === 1;
+                      const nextMin = minFrameBytes({
+                        ip_version: stream.ip_version,
+                        vlan: stream.vlan,
+                        outer_vlan: stream.outer_vlan,
+                        protocol: stream.protocol,
+                        vxlan_enabled: enabled,
+                      });
+                      onUpdate({
+                        vxlan_enabled: enabled,
+                        vxlan_src_ip: enabled
+                          ? stream.vxlan_src_ip || (isPortOne ? '20.0.0.2' : '10.0.0.2')
+                          : stream.vxlan_src_ip,
+                        vxlan_dst_ip: enabled
+                          ? stream.vxlan_dst_ip || (isPortOne ? '10.0.0.2' : '20.0.0.2')
+                          : stream.vxlan_dst_ip,
+                        frame_size: Math.max(stream.frame_size, nextMin),
+                      });
+                    }}
+                  />
+                  <strong>VXLAN Outer Encapsulation (RFC 7348 · +50 B)</strong>
+                </label>
+                <span className="mono-dim">
+                  {stream.vxlan_enabled
+                    ? `VNI ${stream.vxlan_vni} · UDP ${stream.vxlan_udp_port} · min frame ${minBytes} B`
+                    : 'Disabled · native L2/L3 stream'}
+                </span>
+              </div>
+
+              {stream.vxlan_enabled && (
+                <>
+                  <div className="fields four">
+                    <label className="field">
+                      <span>VXLAN VNI (24-bit)</span>
+                      <input
+                        aria-label="VXLAN VNI"
+                        type="number"
+                        min={1}
+                        max={16777215}
+                        className={`mono ${fieldError('vxlan_vni') ? 'invalid' : ''}`}
+                        value={stream.vxlan_vni}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_vni: Number(e.target.value) })}
+                      />
+                      {fieldError('vxlan_vni') && (
+                        <small className="field-error">{fieldError('vxlan_vni')}</small>
+                      )}
+                    </label>
+
+                    <label className="field">
+                      <span>Outer Source VTEP IPv4</span>
+                      <input
+                        aria-label="Outer Source VTEP IPv4"
+                        className={`mono ${fieldError('vxlan_src_ip') ? 'invalid' : ''}`}
+                        value={stream.vxlan_src_ip ?? ''}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_src_ip: e.target.value })}
+                      />
+                      {fieldError('vxlan_src_ip') && (
+                        <small className="field-error">{fieldError('vxlan_src_ip')}</small>
+                      )}
+                    </label>
+
+                    <label className="field">
+                      <span>Outer Dest VTEP IPv4</span>
+                      <input
+                        aria-label="Outer Dest VTEP IPv4"
+                        className={`mono ${fieldError('vxlan_dst_ip') ? 'invalid' : ''}`}
+                        value={stream.vxlan_dst_ip ?? ''}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_dst_ip: e.target.value })}
+                      />
+                      {fieldError('vxlan_dst_ip') && (
+                        <small className="field-error">{fieldError('vxlan_dst_ip')}</small>
+                      )}
+                    </label>
+
+                    <label className="field">
+                      <span>Outer UDP dst / src port</span>
+                      <div className="ep-rate-inline">
+                        <input
+                          aria-label="VXLAN UDP destination port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          className={`mono ${fieldError('vxlan_udp_port') ? 'invalid' : ''}`}
+                          value={stream.vxlan_udp_port}
+                          disabled={frozen}
+                          onChange={(e) => onUpdate({ vxlan_udp_port: Number(e.target.value) })}
+                        />
+                        <input
+                          aria-label="VXLAN UDP source port"
+                          type="number"
+                          min={1}
+                          max={65535}
+                          className="mono"
+                          value={stream.vxlan_src_port}
+                          disabled={frozen}
+                          onChange={(e) => onUpdate({ vxlan_src_port: Number(e.target.value) })}
+                        />
+                      </div>
+                    </label>
+                  </div>
+
+                  <div className="fields four">
+                    <label className="field">
+                      <span>Outer DSCP (0–63)</span>
+                      <input
+                        aria-label="Outer VXLAN DSCP"
+                        type="number"
+                        min={0}
+                        max={63}
+                        className="mono"
+                        value={stream.vxlan_dscp}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_dscp: Number(e.target.value) })}
+                      />
+                    </label>
+
+                    <label className="field">
+                      <span>Outer ECN</span>
+                      <select
+                        aria-label="Outer VXLAN ECN"
+                        value={stream.vxlan_ecn}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_ecn: Number(e.target.value) })}
+                      >
+                        <option value={0}>0 · Not-ECT</option>
+                        <option value={2}>2 · ECT(0)</option>
+                        <option value={1}>1 · ECT(1)</option>
+                        <option value={3}>3 · CE</option>
+                      </select>
+                    </label>
+
+                    <label className="field">
+                      <span>Inner Src MAC</span>
+                      <input
+                        aria-label="VXLAN inner source MAC"
+                        placeholder="02:00:00:00:01:01"
+                        className={`mono ${fieldError('vxlan_inner_src_mac') ? 'invalid' : ''}`}
+                        value={stream.vxlan_inner_src_mac ?? ''}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_inner_src_mac: e.target.value.trim() || null })}
+                      />
+                    </label>
+
+                    <label className="field">
+                      <span>Inner Dst MAC</span>
+                      <input
+                        aria-label="VXLAN inner destination MAC"
+                        placeholder="02:00:00:00:02:02"
+                        className={`mono ${fieldError('vxlan_inner_dst_mac') ? 'invalid' : ''}`}
+                        value={stream.vxlan_inner_dst_mac ?? ''}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vxlan_inner_dst_mac: e.target.value.trim() || null })}
+                      />
+                    </label>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
         ) : mode === 'STL' ? (
           <div className="inspector-form">
             <div className="fields three">
@@ -849,15 +1226,42 @@ export default function StreamEditor({
         {mode === 'STL' ? (
           <div className="packet-stack" aria-label="Ethernet frame header breakdown">
             <span className="pkt-seg l2">
-              Eth <small>14B</small>
+              Eth{stream.src_mac || stream.dst_mac ? ' · MAC' : ''} <small>14B</small>
             </span>
-            {stream.vlan != null && (
+            {stream.outer_vlan != null && stream.vlan != null && (
               <span className="pkt-seg vlan">
-                802.1Q · {stream.vlan} <small>4B</small>
+                802.1ad · S{stream.outer_vlan} <small>4B</small>
               </span>
             )}
+            {stream.vlan != null && (
+              <span className="pkt-seg vlan">
+                {stream.outer_vlan != null ? `802.1Q · C${stream.vlan}` : `802.1Q · ${stream.vlan}`}{' '}
+                <small>4B</small>
+              </span>
+            )}
+            {stream.vxlan_enabled && (
+              <>
+                <span className="pkt-seg encap">
+                  Outer IPv4 <small>20B</small>
+                </span>
+                <span className="pkt-seg encap">
+                  UDP:{stream.vxlan_udp_port} <small>8B</small>
+                </span>
+                <span className="pkt-seg encap">
+                  VXLAN · {stream.vxlan_vni} <small>8B</small>
+                </span>
+                <span className="pkt-seg l2">
+                  Inner Eth <small>14B</small>
+                </span>
+              </>
+            )}
             <span className="pkt-seg l3">
-              IPv{stream.ip_version} <small>{stream.ip_version === 6 ? '40B' : '20B'}</small>
+              IPv{stream.ip_version}
+              {stream.dscp > 0 || stream.ecn > 0
+                ? ` · ${formatDscpLabel(stream.dscp)}${stream.ecn > 0 ? `/${formatEcnLabel(stream.ecn)}` : ''}`
+                : ''}
+              {stream.ttl !== 64 ? ` · TTL ${stream.ttl}` : ''}{' '}
+              <small>{stream.ip_version === 6 ? '40B' : '20B'}</small>
             </span>
             <span className="pkt-seg l4">
               {stream.protocol}{' '}

@@ -837,3 +837,77 @@ def test_demo_run_emits_consistent_per_pg_latency_histogram(client):
     assert s2['latency_p50_us'] is None and s2['latency_p99_us'] is None
 
 
+def test_qos_qinq_vxlan_ttl_mac_validation_and_compile(client):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [
+        # DSCP + ECN + TTL + MAC overrides
+        {'id': 1, 'port': 0, 'pg_id': 5001, 'protocol': 'UDP',
+         'dscp': 26, 'ecn': 2, 'ttl': 32,
+         'src_mac': '02:AA:BB:CC:DD:01', 'dst_mac': '02:AA:BB:CC:DD:02'},
+        # 802.1ad QinQ double-tagged
+        {'id': 2, 'port': 0, 'pg_id': 5002, 'protocol': 'UDP',
+         'outer_vlan': 100, 'vlan': 200, 'dscp': 46, 'ttl': 48, 'frame_size': 128},
+        # VXLAN outer IPv4 + inner IPv4 UDP
+        {'id': 3, 'port': 1, 'pg_id': 5003, 'protocol': 'UDP',
+         'src_ip': '10.10.0.2', 'dst_ip': '10.20.0.2', 'flows': 4,
+         'vxlan_enabled': True, 'vxlan_vni': 10100,
+         'vxlan_src_ip': '20.0.0.2', 'vxlan_dst_ip': '10.0.0.2',
+         'vxlan_dscp': 26, 'vxlan_ecn': 2, 'vxlan_ttl': 64,
+         'vxlan_inner_src_mac': '02:00:10:00:00:02', 'vxlan_inner_dst_mac': '02:00:20:00:00:02',
+         'frame_size': 192},
+        # VXLAN outer IPv4 + inner IPv6 UDP
+        {'id': 4, 'port': 1, 'pg_id': 5004, 'ip_version': 6, 'protocol': 'UDP',
+         'src_ip': 'fd00:10::2', 'dst_ip': 'fd00:20::2', 'dscp': 34, 'ecn': 1, 'ttl': 128,
+         'vxlan_enabled': True, 'vxlan_vni': 20200,
+         'vxlan_src_ip': '20.0.0.2', 'vxlan_dst_ip': '10.0.0.2',
+         'frame_size': 192},
+    ]
+    groups = [
+        {'id': 1, 'name': 'Leaf-A', 'port': 0, 'ip_version': 4, 'base_ip': '10.10.0.2',
+         'count': 4, 'vlan': 200, 'outer_vlan': 100, 'vtep_ip': '10.0.0.2', 'vni': 10100, 'igmp_group': '239.1.1.1'},
+        {'id': 2, 'name': 'Leaf-B', 'port': 1, 'ip_version': 4, 'base_ip': '10.20.0.2',
+         'count': 4, 'vtep_ip': '20.0.0.2', 'vni': 10100},
+    ]
+    res = client.post('/api/profile', json={'streams': streams, 'endpoint_groups': groups})
+    assert res.status_code == 200
+    prof = res.json()['profile']
+    assert prof['streams'][0]['src_mac'] == '02:aa:bb:cc:dd:01'
+    assert prof['streams'][1]['outer_vlan'] == 100 and prof['streams'][1]['vlan'] == 200
+    assert prof['streams'][2]['vxlan_enabled'] is True and prof['streams'][2]['vxlan_vni'] == 10100
+    assert len(prof['endpoint_groups']) == 2
+
+    # Invalid QoS / QinQ / MAC / VXLAN / minimum frame combinations must be rejected (422)
+    for bad in [
+        {'dscp': 64},
+        {'ecn': 4},
+        {'ttl': 0},
+        {'src_mac': 'not-a-mac'},
+        {'outer_vlan': 100, 'vlan': None},  # QinQ requires inner VLAN
+        {'vxlan_enabled': True},  # missing VTEP IPs
+        {'vxlan_enabled': True, 'vxlan_src_ip': '192.168.1.2', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 192},
+        {'vxlan_enabled': True, 'vxlan_src_ip': '10.0.0.2', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 64},  # < 96B min
+        {'vxlan_enabled': True, 'vxlan_src_ip': '10.0.0.2', 'vxlan_dst_ip': '20.0.0.2', 'vxlan_vni': 0, 'frame_size': 192},
+    ]:
+        assert client.post('/api/profile', json=bad).status_code == 422
+
+
+def test_vxlan_and_qinq_arp_context(client):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [
+        # VXLAN wrapping IPv6 should announce outer IPv4 VTEP (10.0.0.2) for ARP/GARP
+        {'id': 1, 'port': 0, 'pg_id': 5101, 'ip_version': 6, 'protocol': 'UDP',
+         'src_ip': 'fd00:10::2', 'dst_ip': 'fd00:20::2',
+         'vxlan_enabled': True, 'vxlan_src_ip': '10.0.0.2', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 192},
+        # QinQ stream skips single-tag VLAN ARP resolution
+        {'id': 2, 'port': 1, 'pg_id': 5102, 'protocol': 'UDP',
+         'src_ip': '20.0.0.2', 'dst_ip': '10.0.0.2', 'outer_vlan': 100, 'vlan': 200, 'frame_size': 128},
+    ]
+    assert client.post('/api/profile', json={'streams': streams}).status_code == 200
+    vlans_by_port, stream_ips = api.bench._stream_arp_context([0, 1], announce_streams=True)
+    assert stream_ips[0] == [('10.0.0.2', None)]
+    assert vlans_by_port[1] == set() and stream_ips[1] == []
+
+
+

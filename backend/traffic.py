@@ -49,14 +49,51 @@ def compile_stl(stream):
         STLFlowStats, STLFlowLatencyStats,
         STLVmFlowVar, STLVmWrFlowVar, STLVmFixIpv4, STLVmFixChecksumHw, CTRexVmInsFixHwCs,
     )
-    pkt = Ether()
-    if stream.vlan:
+    try:
+        from trex.stl.api import STLStreamDstMAC_PKT
+    except ImportError:
+        STLStreamDstMAC_PKT = 1
+
+    ether_kwargs = {}
+    if getattr(stream, 'src_mac', None):
+        ether_kwargs['src'] = stream.src_mac
+    if getattr(stream, 'dst_mac', None):
+        ether_kwargs['dst'] = stream.dst_mac
+    pkt = Ether(**ether_kwargs)
+
+    outer_vlan = getattr(stream, 'outer_vlan', None)
+    if outer_vlan and stream.vlan:
+        from scapy.layers.l2 import Dot1AD
+        pkt /= Dot1AD(vlan=outer_vlan) / Dot1Q(vlan=stream.vlan)
+    elif stream.vlan:
         pkt /= Dot1Q(vlan=stream.vlan)
 
+    vxlan_enabled = bool(getattr(stream, 'vxlan_enabled', False))
+    if vxlan_enabled:
+        from scapy.layers.vxlan import VXLAN
+        outer_tos = ((getattr(stream, 'vxlan_dscp', 0) & 0x3f) << 2) | (getattr(stream, 'vxlan_ecn', 0) & 0x03)
+        pkt /= IP(
+            src=stream.vxlan_src_ip,
+            dst=stream.vxlan_dst_ip,
+            tos=outer_tos,
+            ttl=getattr(stream, 'vxlan_ttl', 64),
+        )
+        pkt /= UDP(
+            sport=getattr(stream, 'vxlan_src_port', 49152),
+            dport=getattr(stream, 'vxlan_udp_port', 4789),
+        )
+        pkt /= VXLAN(flags=0x08, vni=getattr(stream, 'vxlan_vni', 10000))
+        pkt /= Ether(
+            src=getattr(stream, 'vxlan_inner_src_mac', None) or '02:00:00:00:01:01',
+            dst=getattr(stream, 'vxlan_inner_dst_mac', None) or '02:00:00:00:02:02',
+        )
+
+    tos_or_tc = ((getattr(stream, 'dscp', 0) & 0x3f) << 2) | (getattr(stream, 'ecn', 0) & 0x03)
+    ttl = getattr(stream, 'ttl', 64)
     if stream.ip_version == 6:
-        pkt /= IPv6(src=stream.src_ip, dst=stream.dst_ip)
+        pkt /= IPv6(src=stream.src_ip, dst=stream.dst_ip, tc=tos_or_tc, hlim=ttl)
     else:
-        pkt /= IP(src=stream.src_ip, dst=stream.dst_ip)
+        pkt /= IP(src=stream.src_ip, dst=stream.dst_ip, tos=tos_or_tc, ttl=ttl)
 
     if stream.protocol == 'UDP':
         pkt /= UDP(sport=stream.src_port, dport=stream.dst_port)
@@ -72,30 +109,32 @@ def compile_stl(stream):
     vm = []
     if stream.flows > 1:
         if stream.ip_version == 4:
+            ip_layer = 'IP:1' if vxlan_enabled else 'IP'
             end = str(ipaddress.IPv4Address(int(ipaddress.IPv4Address(stream.src_ip)) + stream.flows - 1))
             vm = [
                 STLVmFlowVar(name='src', min_value=stream.src_ip, max_value=end, size=4, op='inc'),
-                STLVmWrFlowVar(fv_name='src', pkt_offset='IP.src'),
+                STLVmWrFlowVar(fv_name='src', pkt_offset=f'{ip_layer}.src'),
             ]
-            if stream.protocol in ('UDP', 'TCP'):
+            if not vxlan_enabled and stream.protocol in ('UDP', 'TCP'):
                 vm.append(STLVmFixChecksumHw(
                     l3_offset='IP',
                     l4_offset=stream.protocol,
                     l4_type=CTRexVmInsFixHwCs.L4_TYPE_UDP if stream.protocol == 'UDP' else CTRexVmInsFixHwCs.L4_TYPE_TCP,
                 ))
             else:
-                vm.append(STLVmFixIpv4(offset='IP'))
+                vm.append(STLVmFixIpv4(offset=ip_layer))
         else:
             low32 = int(ipaddress.IPv6Address(stream.src_ip)) & 0xffffffff
             vm = [
                 STLVmFlowVar(name='src', min_value=low32, max_value=low32 + stream.flows - 1, size=4, op='inc'),
                 STLVmWrFlowVar(fv_name='src', pkt_offset='IPv6.src', offset_fixup=12),
-                STLVmFixChecksumHw(
+            ]
+            if not vxlan_enabled:
+                vm.append(STLVmFixChecksumHw(
                     l3_offset='IPv6',
                     l4_offset=stream.protocol,
                     l4_type=CTRexVmInsFixHwCs.L4_TYPE_UDP if stream.protocol == 'UDP' else CTRexVmInsFixHwCs.L4_TYPE_TCP,
-                ),
-            ]
+                ))
 
     rate_key = {'pps': 'pps', 'mbps': 'bps_L1', 'percent': 'percentage'}[stream.unit]
     rate_val = stream.rate * (1e6 if stream.unit == 'mbps' else 1)
@@ -111,13 +150,19 @@ def compile_stl(stream):
     else:
         tx_mode = STLTXCont(**{rate_key: rate_val})
 
-    return STLStream(
-        name=f'stream-{stream.id}',
-        packet=STLPktBuilder(pkt=pkt, vm=vm),
-        mode=tx_mode,
-        isg=stream.isg_us,
-        flow_stats=(STLFlowLatencyStats if stream.latency else STLFlowStats)(pg_id=stream.pg_id),
-    )
+    stream_kwargs = {
+        'name': f'stream-{stream.id}',
+        'packet': STLPktBuilder(pkt=pkt, vm=vm),
+        'mode': tx_mode,
+        'isg': stream.isg_us,
+        'flow_stats': (STLFlowLatencyStats if stream.latency else STLFlowStats)(pg_id=stream.pg_id),
+    }
+    if getattr(stream, 'src_mac', None):
+        stream_kwargs['mac_src_override_by_pkt'] = True
+    if getattr(stream, 'dst_mac', None):
+        stream_kwargs['mac_dst_override_mode'] = STLStreamDstMAC_PKT
+
+    return STLStream(**stream_kwargs)
 
 
 def compile_astf(entries):

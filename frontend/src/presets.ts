@@ -4,7 +4,7 @@ import { normalizeStream } from './api';
 export interface TrafficPreset {
   id: string;
   mode: Mode;
-  category: 'Core' | 'Burst' | 'IPv6' | 'Multicast' | 'Stateful';
+  category: 'Core' | 'QoS & Encap' | 'Burst' | 'IPv6' | 'Multicast' | 'Stateful';
   title: string;
   summary: string;
   build: (ports: number[]) => Partial<Stream>[];
@@ -94,6 +94,110 @@ export const TRAFFIC_PRESETS: TrafficPreset[] = [
       const p0 = ports[0] ?? 0;
       return [
         { name: 'TCP SYN 256-flow sweep', port: p0, protocol: 'TCP', dst_port: 443, flows: 256, frame_size: 128, rate: 2000, latency: false },
+      ];
+    },
+  },
+  {
+    id: 'stl-qos-roce',
+    mode: 'STL',
+    category: 'QoS & Encap',
+    title: 'QoS EF + RoCEv2 ECN (2 streams)',
+    summary: 'DSCP 26 (AF31) + ECT(0) & DSCP 46 (EF) marking check',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      const p1 = ports[1] ?? p0;
+      return [
+        {
+          name: 'QoS · AF31/ECT(0) RoCEv2',
+          port: p0,
+          protocol: 'UDP',
+          src_ip: '10.0.0.2',
+          dst_ip: '20.0.0.2',
+          dst_port: 4791,
+          dscp: 26,
+          ecn: 2,
+          ttl: 64,
+          frame_size: 1024,
+          rate: 1000,
+          latency: true,
+        },
+        {
+          name: 'QoS · EF(46) Low-Latency',
+          port: p1,
+          protocol: 'UDP',
+          src_ip: '20.0.0.2',
+          dst_ip: '10.0.0.2',
+          dst_port: 5060,
+          dscp: 46,
+          ecn: 0,
+          ttl: 64,
+          frame_size: 128,
+          rate: 1000,
+          latency: true,
+        },
+      ];
+    },
+  },
+  {
+    id: 'stl-qinq',
+    mode: 'STL',
+    category: 'QoS & Encap',
+    title: '802.1ad QinQ Double-Tagged',
+    summary: 'Outer S-Tag 100 (0x88a8) + Inner C-Tag 200 (0x8100), TTL 32',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        {
+          name: 'QinQ · S100 / C200',
+          port: p0,
+          protocol: 'UDP',
+          src_ip: '10.0.0.2',
+          dst_ip: '20.0.0.2',
+          outer_vlan: 100,
+          vlan: 200,
+          dscp: 34,
+          ecn: 0,
+          ttl: 32,
+          frame_size: 128,
+          rate: 1000,
+          latency: true,
+        },
+      ];
+    },
+  },
+  {
+    id: 'stl-vxlan',
+    mode: 'STL',
+    category: 'QoS & Encap',
+    title: 'VXLAN Fabric Overlay (VNI 10100)',
+    summary: 'Outer VTEP 10.0.0.2→20.0.0.2 UDP 4789 · Inner 10.10.0.2→10.20.0.2',
+    build: (ports) => {
+      const p0 = ports[0] ?? 0;
+      return [
+        {
+          name: 'VXLAN · VNI 10100 Overlay',
+          port: p0,
+          protocol: 'UDP',
+          src_ip: '10.10.0.2',
+          dst_ip: '10.20.0.2',
+          dscp: 46,
+          ecn: 2,
+          ttl: 64,
+          vxlan_enabled: true,
+          vxlan_vni: 10100,
+          vxlan_src_ip: '10.0.0.2',
+          vxlan_dst_ip: '20.0.0.2',
+          vxlan_udp_port: 4789,
+          vxlan_src_port: 49152,
+          vxlan_dscp: 26,
+          vxlan_ecn: 2,
+          vxlan_ttl: 64,
+          vxlan_inner_src_mac: '02:00:10:00:00:02',
+          vxlan_inner_dst_mac: '02:00:20:00:00:02',
+          frame_size: 192,
+          rate: 1000,
+          latency: true,
+        },
       ];
     },
   },

@@ -35,6 +35,18 @@ COMPOSE_DIR = os.getenv("TREX_GUI_COMPOSE_DIR", "")
 DOCKER_SERVICE = os.getenv("TREX_GUI_DOCKER_SERVICE", "trex")
 UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
 SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
+MAC_RE = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
+
+
+def _normalize_mac(value: str | None, label: str) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    if not MAC_RE.match(cleaned):
+        raise ValueError(f"{label} must be a valid MAC address (aa:bb:cc:dd:ee:ff)")
+    return cleaned
 SDK = Path(os.getenv("TREX_SDK", "/opt/trex/current/automation/trex_control_plane/interactive"))
 SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
@@ -111,6 +123,23 @@ class PacketFields(BaseModel):
     icmp_code: int = Field(default=0, ge=0, le=255)
     frame_size: int = Field(default=128, ge=64, le=9000)
     vlan: int | None = Field(default=None, ge=1, le=4094)
+    outer_vlan: int | None = Field(default=None, ge=1, le=4094)
+    dscp: int = Field(default=0, ge=0, le=63)
+    ecn: int = Field(default=0, ge=0, le=3)
+    ttl: int = Field(default=64, ge=1, le=255)
+    src_mac: str | None = None
+    dst_mac: str | None = None
+    vxlan_enabled: bool = False
+    vxlan_vni: int = Field(default=10000, ge=1, le=16_777_215)
+    vxlan_src_ip: str | None = None
+    vxlan_dst_ip: str | None = None
+    vxlan_udp_port: int = Field(default=4789, ge=1, le=65535)
+    vxlan_src_port: int = Field(default=49152, ge=1, le=65535)
+    vxlan_dscp: int = Field(default=0, ge=0, le=63)
+    vxlan_ecn: int = Field(default=0, ge=0, le=3)
+    vxlan_ttl: int = Field(default=64, ge=1, le=255)
+    vxlan_inner_src_mac: str | None = None
+    vxlan_inner_dst_mac: str | None = None
     flows: int = Field(default=1, ge=1, le=4096)
     rate: float = Field(default=1000, gt=0, allow_inf_nan=False)
     unit: Literal["pps", "mbps", "percent"] = "pps"
@@ -127,15 +156,23 @@ class PacketFields(BaseModel):
 
     @model_validator(mode="after")
     def validate_packet(self):
+        self.src_mac = _normalize_mac(self.src_mac, "Source MAC")
+        self.dst_mac = _normalize_mac(self.dst_mac, "Destination MAC")
+        self.vxlan_inner_src_mac = _normalize_mac(self.vxlan_inner_src_mac, "VXLAN inner source MAC")
+        self.vxlan_inner_dst_mac = _normalize_mac(self.vxlan_inner_dst_mac, "VXLAN inner destination MAC")
+
+        if self.outer_vlan is not None and self.vlan is None:
+            raise ValueError("802.1ad QinQ outer S-Tag requires an inner 802.1Q VLAN tag")
+
         src = ipaddress.ip_address(self.src_ip)
         dst = ipaddress.ip_address(self.dst_ip)
         if src.version != self.ip_version or dst.version != self.ip_version:
             raise ValueError(f"Source and destination addresses must both be IPv{self.ip_version}")
 
+        mgmt = ipaddress.ip_network("192.168.0.0/16")
         if self.ip_version == 4:
             if self.protocol == "ICMPv6":
                 raise ValueError("ICMPv6 requires IPv6; use ICMP for IPv4")
-            mgmt = ipaddress.ip_network("192.168.0.0/16")
             if src in mgmt or dst in mgmt:
                 raise ValueError("Home management networks cannot be traffic-profile endpoints")
             if not any(src in n for n in LAB_NETS):
@@ -164,9 +201,36 @@ class PacketFields(BaseModel):
                 last_v6 = ipaddress.IPv6Address(int(src) + self.flows - 1)
                 if not any(src in n and last_v6 in n for n in LAB_NETS_V6):
                     raise ValueError("IPv6 source flow range leaves the lab prefix")
-            min_v6_frame = 14 + (4 if self.vlan else 0) + 40 + (20 if self.protocol == "TCP" else 8) + 4
-            if self.frame_size < min_v6_frame:
-                raise ValueError(f"IPv6 {self.protocol} frame size must be at least {min_v6_frame} bytes")
+
+        if self.vxlan_enabled:
+            if not self.vxlan_src_ip or not self.vxlan_dst_ip:
+                raise ValueError("VXLAN encapsulation requires outer source and destination VTEP IPv4 addresses")
+            try:
+                vsrc = ipaddress.IPv4Address(self.vxlan_src_ip.strip())
+                vdst = ipaddress.IPv4Address(self.vxlan_dst_ip.strip())
+            except ValueError as exc:
+                raise ValueError("VXLAN outer VTEP endpoints must be valid IPv4 addresses") from exc
+            self.vxlan_src_ip = str(vsrc)
+            self.vxlan_dst_ip = str(vdst)
+            if vsrc in mgmt or vdst in mgmt:
+                raise ValueError("Home management networks cannot be VXLAN VTEP endpoints")
+            if not any(vsrc in n for n in LAB_NETS):
+                raise ValueError("VXLAN source VTEP must be in 10/8, 172.16/12, or 20.0.0/24")
+            if not (any(vdst in n for n in LAB_NETS) or vdst in MCAST_NET_V4):
+                raise ValueError("VXLAN destination VTEP must be in 10/8, 172.16/12, 20.0.0/24, or 239/8 multicast")
+        else:
+            if self.vxlan_src_ip is not None and not self.vxlan_src_ip.strip():
+                self.vxlan_src_ip = None
+            if self.vxlan_dst_ip is not None and not self.vxlan_dst_ip.strip():
+                self.vxlan_dst_ip = None
+
+        outer_l2 = 14 + (4 if self.outer_vlan else 0) + (4 if self.vlan else 0)
+        encap = 50 if self.vxlan_enabled else 0
+        inner_l3 = 40 if self.ip_version == 6 else 20
+        inner_l4 = 20 if self.protocol == "TCP" else 8
+        min_frame = max(64, outer_l2 + encap + inner_l3 + inner_l4 + 4)
+        if self.frame_size < min_frame:
+            raise ValueError(f"Frame size must be at least {min_frame} bytes for the configured headers")
 
         if len(set(self.ports)) != len(self.ports) or any(p < 0 or p > 31 for p in self.ports):
             raise ValueError("Select unique valid port IDs")
@@ -181,17 +245,62 @@ class PacketFields(BaseModel):
         return self
 
 
+class EndpointGroup(BaseModel):
+    id: int = Field(ge=1, le=65535)
+    name: str = Field(min_length=1, max_length=60)
+    port: int = Field(default=0, ge=0, le=31)
+    ip_version: Literal[4, 6] = 4
+    base_ip: str = "10.0.0.2"
+    count: int = Field(default=1, ge=1, le=4096)
+    gateway: str | None = None
+    vlan: int | None = Field(default=None, ge=1, le=4094)
+    outer_vlan: int | None = Field(default=None, ge=1, le=4094)
+    mac: str | None = None
+    vtep_ip: str | None = None
+    vni: int | None = Field(default=None, ge=1, le=16_777_215)
+    igmp_group: str | None = None
+
+    @model_validator(mode="after")
+    def validate_group(self):
+        self.mac = _normalize_mac(self.mac, "Endpoint group MAC")
+        if self.outer_vlan is not None and self.vlan is None:
+            raise ValueError("Endpoint group QinQ outer S-Tag requires an inner 802.1Q VLAN tag")
+        addr = ipaddress.ip_address(self.base_ip.strip())
+        if addr.version != self.ip_version:
+            raise ValueError(f"Endpoint group base IP must be IPv{self.ip_version}")
+        self.base_ip = str(addr)
+        if self.vtep_ip is not None:
+            cleaned = self.vtep_ip.strip()
+            self.vtep_ip = str(ipaddress.IPv4Address(cleaned)) if cleaned else None
+        if self.gateway is not None:
+            cleaned = self.gateway.strip()
+            self.gateway = str(ipaddress.ip_address(cleaned)) if cleaned else None
+        if self.igmp_group is not None:
+            cleaned = self.igmp_group.strip()
+            if cleaned:
+                g = ipaddress.IPv4Address(cleaned)
+                if g not in MCAST_NET_V4:
+                    raise ValueError("Endpoint group IGMP group must be in 239.0.0.0/8")
+                self.igmp_group = str(g)
+            else:
+                self.igmp_group = None
+        return self
+
+
 class Stream(PacketFields):
     id: int = Field(ge=1, le=65535)
     port: int = Field(default=0, ge=0, le=31)
     pg_id: int = Field(ge=1, le=65535)
     enabled: bool = True
+    src_group_id: int | None = None
+    dst_group_id: int | None = None
 
 
 class Profile(PacketFields):
     continuous: bool = False
     arp_keepalive: bool = True
     streams: list[Stream] = Field(default_factory=list, max_length=64)
+    endpoint_groups: list[EndpointGroup] = Field(default_factory=list, max_length=32)
 
     @model_validator(mode="after")
     def stream_ids(self):
@@ -199,6 +308,8 @@ class Profile(PacketFields):
             raise ValueError("Stream IDs must be unique")
         if len({s.pg_id for s in self.streams}) != len(self.streams):
             raise ValueError("Each stream requires its own unique packet group ID")
+        if len({g.id for g in self.endpoint_groups}) != len(self.endpoint_groups):
+            raise ValueError("Endpoint group IDs must be unique")
         if self.streams and not any(s.enabled for s in self.streams):
             raise ValueError("Enable at least one stream")
         return self
@@ -206,7 +317,7 @@ class Profile(PacketFields):
     def entries(self):
         if self.streams:
             return [s for s in self.streams if s.enabled]
-        fields = self.model_dump(exclude={"streams"})
+        fields = self.model_dump(exclude={"streams", "endpoint_groups"})
         return [Stream(**fields, id=i + 1, port=port, pg_id=100 + port)
                 for i, port in enumerate(self.ports)]
 
@@ -486,12 +597,17 @@ class Bench:
         stream_ips: dict[int, list[tuple[str, int | None]]] = {p: [] for p in ports}
         if self.profile and self.mode == "STL":
             for entry in self.profile.entries():
-                if entry.port not in vlans_by_port or entry.ip_version != 4:
+                if entry.port not in vlans_by_port:
                     continue
-                if entry.vlan is not None:
+                # Underlay IP is outer VTEP IPv4 when VXLAN is enabled; inner IPv4 otherwise.
+                wire_ip = entry.vxlan_src_ip if entry.vxlan_enabled else (entry.src_ip if entry.ip_version == 4 else None)
+                if not wire_ip:
+                    continue
+                # Single-tag 802.1Q VLANs can be ARP-resolved directly; skip QinQ double-tag resolve.
+                if entry.vlan is not None and entry.outer_vlan is None:
                     vlans_by_port[entry.port].add(entry.vlan)
-                if announce_streams:
-                    pair = (entry.src_ip, entry.vlan)
+                if announce_streams and entry.outer_vlan is None:
+                    pair = (wire_ip, entry.vlan)
                     if pair not in stream_ips[entry.port] and len(stream_ips[entry.port]) < MAX_GARP_PER_PORT:
                         stream_ips[entry.port].append(pair)
         return vlans_by_port, stream_ips

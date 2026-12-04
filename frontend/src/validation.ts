@@ -1,5 +1,12 @@
-import type { Limits, Mode, Port, Stream, ValidationIssue } from './types';
+import type { EndpointGroup, Limits, Mode, Port, Stream, ValidationIssue } from './types';
 import { minFrameBytes } from './api';
+
+const MAC_RE = /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/;
+
+export function isValidMac(value: string | null | undefined): boolean {
+  if (!value || !value.trim()) return true;
+  return MAC_RE.test(value.trim());
+}
 
 interface SubnetV4 {
   label: string;
@@ -446,6 +453,147 @@ export function validateProfile(params: {
           message: `${prefix}: VLAN ID must be 1–4094 or blank.`,
         });
       }
+      if (s.outer_vlan !== null && s.outer_vlan !== undefined) {
+        if (!Number.isInteger(s.outer_vlan) || s.outer_vlan < 1 || s.outer_vlan > 4094) {
+          issues.push({
+            id: `outer-vlan-${s.id}`,
+            streamId: s.id,
+            field: 'outer_vlan',
+            tab: 'qos',
+            message: `${prefix}: 802.1ad outer S-Tag must be 1–4094.`,
+          });
+        } else if (s.vlan === null) {
+          issues.push({
+            id: `outer-vlan-inner-${s.id}`,
+            streamId: s.id,
+            field: 'outer_vlan',
+            tab: 'qos',
+            message: `${prefix}: 802.1ad QinQ outer S-Tag requires an inner 802.1Q VLAN tag.`,
+          });
+        }
+      }
+      if (!Number.isInteger(s.dscp) || s.dscp < 0 || s.dscp > 63) {
+        issues.push({
+          id: `dscp-${s.id}`,
+          streamId: s.id,
+          field: 'dscp',
+          tab: 'qos',
+          message: `${prefix}: DSCP must be 0–63.`,
+        });
+      }
+      if (!Number.isInteger(s.ecn) || s.ecn < 0 || s.ecn > 3) {
+        issues.push({
+          id: `ecn-${s.id}`,
+          streamId: s.id,
+          field: 'ecn',
+          tab: 'qos',
+          message: `${prefix}: ECN must be 0–3.`,
+        });
+      }
+      if (!Number.isInteger(s.ttl) || s.ttl < 1 || s.ttl > 255) {
+        issues.push({
+          id: `ttl-${s.id}`,
+          streamId: s.id,
+          field: 'ttl',
+          tab: 'qos',
+          message: `${prefix}: TTL / Hop-Limit must be 1–255.`,
+        });
+      }
+      if (!isValidMac(s.src_mac)) {
+        issues.push({
+          id: `src-mac-${s.id}`,
+          streamId: s.id,
+          field: 'src_mac',
+          tab: 'qos',
+          message: `${prefix}: Source MAC must match aa:bb:cc:dd:ee:ff.`,
+        });
+      }
+      if (!isValidMac(s.dst_mac)) {
+        issues.push({
+          id: `dst-mac-${s.id}`,
+          streamId: s.id,
+          field: 'dst_mac',
+          tab: 'qos',
+          message: `${prefix}: Destination MAC must match aa:bb:cc:dd:ee:ff.`,
+        });
+      }
+      if (s.vxlan_enabled) {
+        if (!Number.isInteger(s.vxlan_vni) || s.vxlan_vni < 1 || s.vxlan_vni > 16_777_215) {
+          issues.push({
+            id: `vxlan-vni-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_vni',
+            tab: 'qos',
+            message: `${prefix}: VXLAN VNI must be 1–16,777,215.`,
+          });
+        }
+        const vsrc = ipv4ToInt(s.vxlan_src_ip ?? '');
+        const vdst = ipv4ToInt(s.vxlan_dst_ip ?? '');
+        if (vsrc === null) {
+          issues.push({
+            id: `vxlan-src-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_src_ip',
+            tab: 'qos',
+            message: `${prefix}: VXLAN outer source VTEP must be a valid lab IPv4 address.`,
+          });
+        } else if (inSubnetV4(vsrc, MGMT_SUBNET_V4) || !LAB_SUBNETS_V4.some((n) => inSubnetV4(vsrc, n))) {
+          issues.push({
+            id: `vxlan-src-lab-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_src_ip',
+            tab: 'qos',
+            message: `${prefix}: VXLAN source VTEP must be in 10/8, 172.16/12, or 20.0.0/24.`,
+          });
+        }
+        if (vdst === null) {
+          issues.push({
+            id: `vxlan-dst-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_dst_ip',
+            tab: 'qos',
+            message: `${prefix}: VXLAN outer destination VTEP must be a valid lab IPv4 address.`,
+          });
+        } else if (
+          inSubnetV4(vdst, MGMT_SUBNET_V4) ||
+          (!LAB_SUBNETS_V4.some((n) => inSubnetV4(vdst, n)) && !inSubnetV4(vdst, MCAST_V4))
+        ) {
+          issues.push({
+            id: `vxlan-dst-lab-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_dst_ip',
+            tab: 'qos',
+            message: `${prefix}: VXLAN destination VTEP must be in 10/8, 172.16/12, 20.0.0/24, or 239/8.`,
+          });
+        }
+        if (!Number.isInteger(s.vxlan_udp_port) || s.vxlan_udp_port < 1 || s.vxlan_udp_port > 65535) {
+          issues.push({
+            id: `vxlan-dport-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_udp_port',
+            tab: 'qos',
+            message: `${prefix}: VXLAN UDP destination port must be 1–65535 (default 4789).`,
+          });
+        }
+        if (!isValidMac(s.vxlan_inner_src_mac)) {
+          issues.push({
+            id: `vxlan-ismac-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_inner_src_mac',
+            tab: 'qos',
+            message: `${prefix}: VXLAN inner source MAC must match aa:bb:cc:dd:ee:ff.`,
+          });
+        }
+        if (!isValidMac(s.vxlan_inner_dst_mac)) {
+          issues.push({
+            id: `vxlan-idmac-${s.id}`,
+            streamId: s.id,
+            field: 'vxlan_inner_dst_mac',
+            tab: 'qos',
+            message: `${prefix}: VXLAN inner destination MAC must match aa:bb:cc:dd:ee:ff.`,
+          });
+        }
+      }
       const cap = limits[s.unit];
       if (!Number.isFinite(s.rate) || s.rate <= 0 || s.rate > cap) {
         issues.push({
@@ -575,4 +723,71 @@ export function validateProfile(params: {
   }
 
   return issues;
+}
+
+export function validateEndpointGroup(g: EndpointGroup): string[] {
+  const errs: string[] = [];
+  if (!g.name.trim()) errs.push('Name is required.');
+  if (!Number.isInteger(g.count) || g.count < 1 || g.count > 4096) {
+    errs.push('Host count must be 1–4096.');
+  }
+  if (g.ip_version === 4) {
+    const ip = ipv4ToInt(g.base_ip);
+    if (ip === null) {
+      errs.push('Base IPv4 is invalid.');
+    } else if (inSubnetV4(ip, MGMT_SUBNET_V4)) {
+      errs.push('192.168/16 management networks are blocked.');
+    } else {
+      const net = LAB_SUBNETS_V4.find((n) => inSubnetV4(ip, n));
+      if (!net) {
+        errs.push('Base IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.');
+      } else if (g.count > 1) {
+        const end = (ip + g.count - 1) >>> 0;
+        if (end < ip || !inSubnetV4(end, net)) {
+          errs.push(`Host range (${g.count}) leaves ${net.label}.`);
+        }
+      }
+    }
+  } else {
+    const ip = ipv6ToBigInt(g.base_ip);
+    if (ip === null) {
+      errs.push('Base IPv6 is invalid.');
+    } else {
+      const net = LAB_SUBNETS_V6.find((n) => inSubnetV6(ip, n));
+      if (!net) {
+        errs.push('Base IPv6 must be in fd00::/8 or 2001:db8::/32.');
+      } else if (g.count > 1) {
+        const low32 = ip & 0xffffffffn;
+        const end = ip + BigInt(g.count - 1);
+        if (low32 + BigInt(g.count - 1) > 0xffffffffn || !inSubnetV6(end, net)) {
+          errs.push(`IPv6 host range (${g.count}) leaves ${net.label}.`);
+        }
+      }
+    }
+  }
+  if (g.vlan !== null && (!Number.isInteger(g.vlan) || g.vlan < 1 || g.vlan > 4094)) {
+    errs.push('VLAN must be 1–4094.');
+  }
+  if (g.outer_vlan !== null) {
+    if (!Number.isInteger(g.outer_vlan) || g.outer_vlan < 1 || g.outer_vlan > 4094) {
+      errs.push('Outer S-Tag must be 1–4094.');
+    } else if (g.vlan === null) {
+      errs.push('QinQ outer S-Tag requires an inner VLAN.');
+    }
+  }
+  if (!isValidMac(g.mac)) errs.push('MAC must match aa:bb:cc:dd:ee:ff.');
+  if (g.vtep_ip && g.vtep_ip.trim()) {
+    const v = ipv4ToInt(g.vtep_ip);
+    if (v === null || inSubnetV4(v, MGMT_SUBNET_V4) || !LAB_SUBNETS_V4.some((n) => inSubnetV4(v, n))) {
+      errs.push('VTEP IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.');
+    }
+  }
+  if (g.vni !== null && (!Number.isInteger(g.vni) || g.vni < 1 || g.vni > 16_777_215)) {
+    errs.push('VNI must be 1–16,777,215.');
+  }
+  if (g.igmp_group && g.igmp_group.trim()) {
+    const igmpErr = validateMulticastGroup(g.igmp_group);
+    if (igmpErr) errs.push(igmpErr);
+  }
+  return errs;
 }

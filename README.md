@@ -10,9 +10,9 @@ The web UI uses React/TypeScript and a Python/FastAPI adapter to the official TR
 
 ## What works
 
-- Light/dark themes, sticky live telemetry/run bar, an uninterrupted traffic-item matrix (with preset library, add, duplicate, enable, remove, JSON import/export, and per-port rate budget meters), and a docked tabbed Stream Inspector (`Headers & L2–L4` and `Framing, Rate & Burst`).
-- Multiple IPv4 and IPv6 STL streams per port (`UDP`, `TCP`, `ICMP`, `ICMPv6`), optional 802.1Q VLAN tagging, source-IP VM variation, frame-size presets, Continuous / Single Burst (`STLTXSingleBurst`) / Multi-Burst (`STLTXMultiBurst`) TX modes, and unique packet group IDs.
-- Built-in traffic stream presets (IMIX Standard, Bidirectional UDP Latency, ICMPv4 Ping, Jumbo 9000 B, TCP SYN Sweep, Microburst Buffer Stress, Single Burst Counter Proof, Multicast UDP `239.1.1.1`, IPv6 UDP, ICMPv6 Echo, and ASTF HTTP Small/Medium/Heavy).
+- Light/dark themes, sticky live telemetry/run bar, reusable **Endpoint Groups (Device Groups)** with 1-click Bidirectional / Unidirectional / Full-Mesh Traffic Item generation (defaulting to native L2/L3 with opt-in VXLAN overlay encapsulation), an uninterrupted traffic-item matrix (with preset library, add, duplicate, enable, remove, JSON import/export, and per-port rate budget meters), and a docked 3-tab Stream Inspector (`Headers & L2–L4`, `QoS & Encap`, and `Framing, Rate & Burst`).
+- Multiple IPv4 and IPv6 STL streams per port (`UDP`, `TCP`, `ICMP`, `ICMPv6`), **DSCP / ECN** (IPv4 TOS / IPv6 TC), **TTL / Hop-Limit**, optional **L2 Source / Destination MAC overrides**, single-tag **802.1Q VLAN** and **802.1ad QinQ** double-tagging, **VXLAN** outer encapsulation (RFC 7348, UDP 4789, 24-bit VNI, outer/inner DSCP/ECN & MACs), source-IP VM variation, frame-size presets, Continuous / Single Burst (`STLTXSingleBurst`) / Multi-Burst (`STLTXMultiBurst`) TX modes, and unique packet group IDs.
+- Built-in traffic stream presets (IMIX Standard, Bidirectional UDP Latency, ICMPv4 Ping, Jumbo 9000 B, TCP SYN Sweep, QoS EF + RoCEv2 ECN, 802.1ad QinQ Double-Tagged, VXLAN Fabric Overlay, Microburst Buffer Stress, Single Burst Counter Proof, Multicast UDP `239.1.1.1`, IPv6 UDP, ICMPv6 Echo, and ASTF HTTP Small/Medium/Heavy).
 - Multiple ASTF TCP request/response templates, named template groups, client pools, CPS and response payload sizes.
 - Non-forced port acquisition; compile and confirmation before Start; **Timed** and **Continuous** runs; manual Stop.
 - Per-port and per-PG/template statistics, interactive throughput chart with hover inspection and pause, per-PG STL latency distribution histograms with Linear/Log Y-axis, CDF curve and bucket-interpolated percentiles (`p50`/`p95`/`p99`/`p99.9`), inline raw-counter JSON inspection, JSON profiles and snapshot reports.
@@ -113,17 +113,12 @@ The development baseline includes 43 passing API/protocol tests and 8 Playwright
 
 Ordered roughly from fastest incremental wins to deeper commercial-tester parity:
 
-1. **Packet-craft & header quick wins (STL):**
-   - **QoS & encapsulation headers:** `DSCP / ToS / ECN` marking (for QoS/RoCE testing), `QinQ` (802.1ad outer + inner VLAN), `VXLAN` outer encapsulation, `TTL / Hop-Limit`, and optional `src / dst MAC` overrides.
-2. **Endpoint Groups (Device Groups) → Traffic Items:**
-   - Separate reusable L2/L3 **Endpoint Groups** (port, VLAN, CIDR/host range, gateway, ARP/GARP, IGMP) from the **Traffic Matrix**, allowing Traffic Items to bind `Source Group ↔ Destination Group` (1:1, bidirectional pairs, or full mesh) with automatic STL stream and PG ID generation.
-3. **Automated benchmarking (RFC 2544 / Y.1564):**
+1. **Automated benchmarking (RFC 2544 / Y.1564):**
    - Binary-search zero-loss throughput, latency, and frame-size sweeps (`64–1500 B` / jumbo) orchestrated over the existing STL compile/start/stop and PG drop counters, exporting structured test reports.
-4. **Engine & protocol depth:**
+2. **Engine & protocol depth:**
    - **PCAP replay** (bounded `.pcap` upload/selection with loop, rate, and burst controls).
-   - **Live ASTF validation** and explicit STL/ASTF engine mode-mismatch detection.
    - **TRex EMU integration** backing Endpoint Groups for full stateful host emulation (ARP/ND responder for large host pools, query-responsive IGMPv2/v3, DHCP, BGP).
-5. **Operations & workspace durability:**
+3. **Operations & workspace durability:**
    - Persisted local workspace/profile library and run-history comparison across backend restarts.
    - Configurable allowed-network profiles (alongside the existing `TREX_GUI_MAX_*` rate cap overrides), optional multi-user authentication/arbitration, and further modularization of `backend/app.py`.
 

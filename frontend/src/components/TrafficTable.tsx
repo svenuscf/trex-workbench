@@ -11,7 +11,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Limits, Mode, Port, Stream, ValidationIssue } from '../types';
-import { estimateStreamL1Mbps, formatNumber } from '../api';
+import { estimateStreamL1Mbps, formatDscpLabel, formatEcnLabel, formatNumber } from '../api';
 import { TRAFFIC_PRESETS, type TrafficPreset } from '../presets';
 import { computePortBudgets } from '../validation';
 import StreamEditor from './StreamEditor';
@@ -385,7 +385,11 @@ export default function TrafficTable({
                     {mode === 'STL' ? (
                       <span className={`port-pill mono ${portWarn ? 'warn' : ''}`}>
                         P{entry.port}
-                        {entry.vlan != null && <small>.{entry.vlan}</small>}
+                        {entry.outer_vlan != null && entry.vlan != null ? (
+                          <small>.{entry.outer_vlan}/{entry.vlan}</small>
+                        ) : entry.vlan != null ? (
+                          <small>.{entry.vlan}</small>
+                        ) : null}
                       </span>
                     ) : (
                       <span className="mono-dim">Selected pairs</span>
@@ -421,6 +425,37 @@ export default function TrafficTable({
                       {isIcmp ? ` (T${entry.icmp_type}/C${entry.icmp_code})` : `:${entry.dst_port}`}
                     </span>
                     {entry.flows > 1 && <span className="flows-chip">×{entry.flows} src</span>}
+                    {mode === 'STL' &&
+                      (entry.vxlan_enabled ||
+                        entry.dscp > 0 ||
+                        entry.ecn > 0 ||
+                        entry.ttl !== 64 ||
+                        entry.src_mac ||
+                        entry.dst_mac) && (
+                        <span className="encap-badges">
+                          {entry.vxlan_enabled && (
+                            <span
+                              className="encap-pill vxlan"
+                              title={`VXLAN VNI ${entry.vxlan_vni}: ${entry.vxlan_src_ip} → ${entry.vxlan_dst_ip}:${entry.vxlan_udp_port}`}
+                            >
+                              VXLAN {entry.vxlan_vni}
+                            </span>
+                          )}
+                          {(entry.dscp > 0 || entry.ecn > 0) && (
+                            <span
+                              className="encap-pill qos"
+                              title={`DSCP ${entry.dscp} / ECN ${formatEcnLabel(entry.ecn)}`}
+                            >
+                              {formatDscpLabel(entry.dscp)}
+                              {entry.ecn > 0 ? `/${formatEcnLabel(entry.ecn)}` : ''}
+                            </span>
+                          )}
+                          {entry.ttl !== 64 && <span className="encap-pill">TTL {entry.ttl}</span>}
+                          {(entry.src_mac || entry.dst_mac) && (
+                            <span className="encap-pill">MAC</span>
+                          )}
+                        </span>
+                      )}
                   </td>
 
                   <td className="mono">

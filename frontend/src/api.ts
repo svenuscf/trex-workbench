@@ -1,4 +1,4 @@
-import type { Mode, Packet, Snapshot, Stream } from './types';
+import type { EndpointGroup, Mode, Packet, Snapshot, Stream } from './types';
 
 export const DEFAULT_PACKET: Packet = {
   name: 'IPv4 UDP baseline',
@@ -13,6 +13,23 @@ export const DEFAULT_PACKET: Packet = {
   icmp_code: 0,
   frame_size: 128,
   vlan: null,
+  outer_vlan: null,
+  dscp: 0,
+  ecn: 0,
+  ttl: 64,
+  src_mac: null,
+  dst_mac: null,
+  vxlan_enabled: false,
+  vxlan_vni: 10000,
+  vxlan_src_ip: null,
+  vxlan_dst_ip: null,
+  vxlan_udp_port: 4789,
+  vxlan_src_port: 49152,
+  vxlan_dscp: 0,
+  vxlan_ecn: 0,
+  vxlan_ttl: 64,
+  vxlan_inner_src_mac: null,
+  vxlan_inner_dst_mac: null,
   flows: 1,
   rate: 1000,
   unit: 'pps',
@@ -27,6 +44,82 @@ export const DEFAULT_PACKET: Packet = {
   cps: 100,
   response_bytes: 1024,
 };
+
+export function normalizeEndpointGroup(
+  raw: Partial<EndpointGroup>,
+  fallbackId = 1,
+  fallbackPort = 0,
+): EndpointGroup {
+  return {
+    id: fallbackId,
+    name: `Port ${fallbackPort} hosts`,
+    port: fallbackPort,
+    ip_version: 4,
+    base_ip: fallbackPort % 2 === 1 ? '20.0.0.2' : '10.0.0.2',
+    count: 1,
+    gateway: fallbackPort % 2 === 1 ? '20.0.0.1' : '10.0.0.1',
+    vlan: null,
+    outer_vlan: null,
+    mac: null,
+    vtep_ip: null,
+    vni: null,
+    igmp_group: null,
+    ...raw,
+  };
+}
+
+export function seedEndpointGroups(ports: number[] = [0, 1]): EndpointGroup[] {
+  const p0 = ports[0] ?? 0;
+  const p1 = ports[1] ?? (p0 === 0 ? 1 : 0);
+  return [
+    normalizeEndpointGroup(
+      {
+        id: 1,
+        name: `Client subnet (P${p0})`,
+        port: p0,
+        base_ip: '10.0.0.2',
+        gateway: '10.0.0.1',
+        count: 1,
+      },
+      1,
+      p0,
+    ),
+    normalizeEndpointGroup(
+      {
+        id: 2,
+        name: `Server subnet (P${p1})`,
+        port: p1,
+        base_ip: '20.0.0.2',
+        gateway: '20.0.0.1',
+        count: 1,
+      },
+      2,
+      p1,
+    ),
+  ];
+}
+
+export const DSCP_NAMES: Record<number, string> = {
+  0: 'CS0',
+  8: 'CS1',
+  10: 'AF11',
+  18: 'AF21',
+  26: 'AF31',
+  32: 'CS4',
+  34: 'AF41',
+  40: 'CS5',
+  46: 'EF',
+  48: 'CS6',
+  56: 'CS7',
+};
+
+export function formatDscpLabel(dscp: number): string {
+  return DSCP_NAMES[dscp] ? `${DSCP_NAMES[dscp]}(${dscp})` : `DSCP${dscp}`;
+}
+
+export function formatEcnLabel(ecn: number): string {
+  return ['Not-ECT', 'ECT(1)', 'ECT(0)', 'CE'][ecn] ?? String(ecn);
+}
 
 export function normalizeStream(raw: Partial<Stream>, fallbackId = 1, fallbackPort = 0): Stream {
   return {
@@ -219,21 +312,29 @@ export function estimateBurstDurationSec(stream: Stream, portSpeedGbps = 10): nu
 }
 
 export function minFrameBytes(
-  stream: Pick<Stream, 'ip_version' | 'vlan' | 'protocol'>,
+  stream: Pick<Stream, 'ip_version' | 'vlan' | 'protocol'> & {
+    outer_vlan?: number | null;
+    vxlan_enabled?: boolean;
+  },
 ): number {
-  const l2 = 14 + (stream.vlan ? 4 : 0);
+  const outerL2 = 14 + (stream.outer_vlan ? 4 : 0) + (stream.vlan ? 4 : 0);
+  const encap = stream.vxlan_enabled ? 50 : 0; // 20 outer IPv4 + 8 UDP + 8 VXLAN + 14 inner Ether
   const l3 = stream.ip_version === 6 ? 40 : 20;
   const l4 = stream.protocol === 'TCP' ? 20 : 8;
   const fcs = 4;
-  return Math.max(64, l2 + l3 + l4 + fcs);
+  return Math.max(64, outerL2 + encap + l3 + l4 + fcs);
 }
 
 export function calculatePayloadBytes(
-  stream: Pick<Stream, 'frame_size' | 'ip_version' | 'vlan' | 'protocol'>,
+  stream: Pick<Stream, 'frame_size' | 'ip_version' | 'vlan' | 'protocol'> & {
+    outer_vlan?: number | null;
+    vxlan_enabled?: boolean;
+  },
 ): number {
-  const l2 = 14 + (stream.vlan ? 4 : 0);
+  const outerL2 = 14 + (stream.outer_vlan ? 4 : 0) + (stream.vlan ? 4 : 0);
+  const encap = stream.vxlan_enabled ? 50 : 0;
   const l3 = stream.ip_version === 6 ? 40 : 20;
   const l4 = stream.protocol === 'TCP' ? 20 : 8;
   const fcs = 4;
-  return Math.max(0, stream.frame_size - fcs - l2 - l3 - l4);
+  return Math.max(0, stream.frame_size - fcs - outerL2 - encap - l3 - l4);
 }

@@ -387,6 +387,61 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
   });
 
+  test('QoS & Encap headers (DSCP/ECN, QinQ, VXLAN, TTL, MAC) and Endpoint Groups generator', async ({
+    page,
+  }) => {
+    await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
+
+    // Configure QoS, ECN, TTL, QinQ, MAC override, and VXLAN on stream 1 via the QoS & Encap tab
+    const inspector = page.locator('.docked-inspector');
+    await inspector.getByRole('tab', { name: /QoS & Encap/i }).click();
+    await inspector.getByRole('button', { name: 'EF', exact: true }).click();
+    await inspector.getByLabel('ECN', { exact: true }).selectOption('2');
+    await inspector.getByLabel('TTL / Hop-Limit').fill('32');
+    await inspector.getByLabel('802.1ad Outer S-Tag').fill('100');
+    await inspector.getByLabel('Source MAC override').fill('02:aa:bb:cc:dd:01');
+    await inspector.getByLabel('Enable VXLAN encapsulation').check();
+    await inspector.getByLabel('VXLAN VNI').fill('10100');
+
+    // Verify wire header stack reflects all configured layers and compiles cleanly
+    const stack = inspector.locator('.packet-stack');
+    await expect(stack).toContainText('802.1ad · S100');
+    await expect(stack).toContainText('802.1Q · C200');
+    await expect(stack).toContainText('VXLAN · 10100');
+    await expect(stack).toContainText('EF(46)/ECT(0)');
+    await expect(stack).toContainText('TTL 32');
+    await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }).click();
+    await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
+
+    // Expand Endpoint Groups, add optional VTEPs, verify default stays Native L2/L3, then opt into VXLAN
+    const epPanel = page.locator('.ep-panel');
+    await epPanel.getByRole('button', { name: /ENDPOINT GROUPS/i }).click();
+    await epPanel.getByRole('button', { name: /^Edit$/i }).first().click();
+    await epPanel.getByLabel('Optional VTEP IPv4 (VXLAN only)').fill('10.0.0.2');
+    await epPanel.getByLabel('Optional VXLAN VNI').fill('20200');
+    await epPanel.getByRole('button', { name: /^Done$/i }).click();
+    await epPanel.getByRole('button', { name: /^Edit$/i }).nth(1).click();
+    await epPanel.getByLabel('Optional VTEP IPv4 (VXLAN only)').fill('20.0.0.2');
+    await epPanel.getByRole('button', { name: /^Done$/i }).click();
+
+    // Default encapsulation is Native L2/L3 (must NOT force VXLAN)
+    await expect(epPanel.locator('.ep-gen-preview')).toContainText('Will generate 2 native L2/L3 STL streams');
+    await epPanel.getByRole('button', { name: /Generate 2 streams/i }).click();
+    await expect(page.locator('tbody tr.traffic-row')).toHaveCount(2);
+    await expect(page.locator('.traffic-table')).not.toContainText('VXLAN 20200');
+
+    // Explicitly switch Encapsulation to VXLAN overlay + RoCEv2 QoS
+    await epPanel.getByLabel('Generator encapsulation').selectOption('vxlan');
+    await expect(epPanel.locator('.ep-gen-preview')).toContainText('Will generate 2 VXLAN overlay STL streams');
+    await epPanel.getByLabel('Generator QoS marking').selectOption('roce');
+    await epPanel.getByRole('button', { name: /Generate 2 streams/i }).click();
+    await expect(page.locator('tbody tr.traffic-row')).toHaveCount(2);
+    await expect(page.locator('.traffic-table')).toContainText('VXLAN 20200');
+    await expect(page.locator('.traffic-table')).toContainText('AF31(26)/ECT(0)');
+    await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }).click();
+    await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
+  });
+
   test('narrow viewport renders without horizontal page overflow', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');

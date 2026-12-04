@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw, WifiOff, X } from 'lucide-react';
 import type {
   Driver,
+  EndpointGroup,
   Mode,
   Profile,
   ProfileDraft,
@@ -14,8 +15,10 @@ import {
   DEFAULT_PACKET,
   INITIAL_SNAPSHOT,
   downloadJson,
+  normalizeEndpointGroup,
   normalizeStream,
   request,
+  seedEndpointGroups,
   seedStreams,
 } from './api';
 import { instantiatePreset, type TrafficPreset } from './presets';
@@ -25,6 +28,7 @@ import TopBar from './components/TopBar';
 import StatusStrip from './components/StatusStrip';
 import PortGrid from './components/PortGrid';
 import Protocols from './components/Protocols';
+import EndpointGroups from './components/EndpointGroups';
 import TrafficTable from './components/TrafficTable';
 import ThroughputChart from './components/ThroughputChart';
 import RunControl from './components/RunControl';
@@ -41,6 +45,7 @@ function makeInitialDraft(mode: Mode): ProfileDraft {
     continuous: false,
     arp_keepalive: true,
     streams: seedStreams(mode),
+    endpoint_groups: seedEndpointGroups([0, 1]),
   };
 }
 
@@ -55,6 +60,7 @@ function profileToPayload(mode: Mode, draft: ProfileDraft, ports: number[]): Pro
     continuous: draft.continuous,
     arp_keepalive: draft.arp_keepalive,
     streams: draft.streams,
+    endpoint_groups: draft.endpoint_groups,
   };
 }
 
@@ -99,28 +105,33 @@ export default function App() {
         const streams = s.profile.streams?.length
           ? s.profile.streams.map((st, idx) => normalizeStream(st, st.id ?? idx + 1, st.port ?? 0))
           : seedStreams(s.mode);
+        const groups = s.profile.endpoint_groups?.length
+          ? s.profile.endpoint_groups.map((g, idx) =>
+              normalizeEndpointGroup(g, g.id ?? idx + 1, g.port ?? 0),
+            )
+          : seedEndpointGroups(s.profile.ports ?? [0, 1]);
         setDraft({
           duration: s.profile.duration ?? DEFAULT_PACKET.duration,
           continuous: Boolean(s.profile.continuous),
           arp_keepalive: s.profile.arp_keepalive ?? true,
           streams,
+          endpoint_groups: groups,
         });
         setActiveId(streams[0]?.id ?? 1);
         setSelected(s.profile.ports ?? [0, 1]);
         setDirty(!s.profile.streams?.length);
       } else {
         const streams = seedStreams(s.mode);
+        const linked = s.ports.filter((p) => p.link).map((p) => p.id);
         setDraft({
           duration: DEFAULT_PACKET.duration,
           continuous: false,
           arp_keepalive: true,
           streams,
+          endpoint_groups: seedEndpointGroups(linked.length > 0 ? linked : [0, 1]),
         });
         setActiveId(streams[0]?.id ?? 1);
-        if (s.ports.length > 0) {
-          const linked = s.ports.filter((p) => p.link).map((p) => p.id);
-          if (linked.length > 0) setSelected(linked);
-        }
+        if (linked.length > 0) setSelected(linked);
       }
       setInitializing(false);
     }
@@ -395,6 +406,21 @@ export default function App() {
     markDraft();
   }
 
+  function handleChangeEndpointGroups(endpoint_groups: EndpointGroup[]) {
+    setDraft((prev) => ({ ...prev, endpoint_groups }));
+  }
+
+  function handleGenerateFromGroups(created: Stream[], replace: boolean) {
+    if (created.length === 0) return;
+    setDraft((prev) => ({
+      ...prev,
+      streams: replace ? created : [...prev.streams, ...created].slice(0, 64),
+    }));
+    setActiveId(created[0].id);
+    setEditorOpen(true);
+    markDraft();
+  }
+
   async function handleCompile() {
     const payload = profileToPayload(mode, draft, selected);
     const result = await act('profile', payload, 'apply');
@@ -468,11 +494,17 @@ export default function App() {
         ) {
           throw new Error('Invalid stream IDs');
         }
+        const groups: EndpointGroup[] = Array.isArray(candidate.endpoint_groups) && candidate.endpoint_groups.length > 0
+          ? candidate.endpoint_groups.slice(0, 32).map((g: Partial<EndpointGroup>, idx: number) =>
+              normalizeEndpointGroup(g, g.id ?? idx + 1, g.port ?? candidate.ports[0] ?? 0),
+            )
+          : seedEndpointGroups(candidate.ports);
         setDraft({
           duration: candidate.duration ?? DEFAULT_PACKET.duration,
           continuous: Boolean(candidate.continuous),
           arp_keepalive: candidate.arp_keepalive ?? true,
           streams,
+          endpoint_groups: groups,
         });
         setActiveId(streams[0].id);
         setEditorOpen(true);
@@ -667,6 +699,21 @@ export default function App() {
 
           {section === 'workspace' && (
             <>
+              {mode === 'STL' && (
+                <EndpointGroups
+                  groups={draft.endpoint_groups}
+                  ports={state.ports}
+                  selectedPorts={selected}
+                  owned={owned}
+                  writeable={writeable}
+                  frozen={frozen}
+                  existingStreams={draft.streams}
+                  onChangeGroups={handleChangeEndpointGroups}
+                  onGenerateStreams={handleGenerateFromGroups}
+                  onJoinIgmp={(body) => void act('igmp/join', body, 'igmp/join')}
+                />
+              )}
+
               <TrafficTable
                 mode={mode}
                 streams={draft.streams}

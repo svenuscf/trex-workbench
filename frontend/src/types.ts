@@ -34,6 +34,23 @@ export interface Packet {
   icmp_code: number;
   frame_size: number;
   vlan: number | null;
+  outer_vlan: number | null;
+  dscp: number;
+  ecn: number;
+  ttl: number;
+  src_mac: string | null;
+  dst_mac: string | null;
+  vxlan_enabled: boolean;
+  vxlan_vni: number;
+  vxlan_src_ip: string | null;
+  vxlan_dst_ip: string | null;
+  vxlan_udp_port: number;
+  vxlan_src_port: number;
+  vxlan_dscp: number;
+  vxlan_ecn: number;
+  vxlan_ttl: number;
+  vxlan_inner_src_mac: string | null;
+  vxlan_inner_dst_mac: string | null;
   flows: number;
   rate: number;
   unit: RateUnit;
@@ -49,17 +66,36 @@ export interface Packet {
   response_bytes: number;
 }
 
+export interface EndpointGroup {
+  id: number;
+  name: string;
+  port: number;
+  ip_version: IpVersion;
+  base_ip: string;
+  count: number;
+  gateway: string | null;
+  vlan: number | null;
+  outer_vlan: number | null;
+  mac: string | null;
+  vtep_ip: string | null;
+  vni: number | null;
+  igmp_group: string | null;
+}
+
 export interface Stream extends Packet {
   id: number;
   port: number;
   pg_id: number;
   enabled: boolean;
+  src_group_id?: number | null;
+  dst_group_id?: number | null;
 }
 
 export interface Profile extends Packet {
   continuous?: boolean;
   arp_keepalive?: boolean;
   streams?: Stream[];
+  endpoint_groups?: EndpointGroup[];
 }
 
 export interface Metrics {
@@ -210,12 +246,13 @@ export interface ProfileDraft {
   continuous: boolean;
   arp_keepalive: boolean;
   streams: Stream[];
+  endpoint_groups: EndpointGroup[];
 }
 
 export interface ValidationIssue {
   id: string;
   streamId?: number;
   field?: string;
-  tab?: 'headers' | 'rate';
+  tab?: 'headers' | 'qos' | 'rate';
   message: string;
 }
