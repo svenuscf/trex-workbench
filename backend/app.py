@@ -28,9 +28,13 @@ from pydantic import BaseModel, Field, model_validator
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_ENABLED = os.getenv("TREX_GUI_ALLOW_LIVE_TRAFFIC", "0") == "1"
 ENGINE_CONTROL = os.getenv("TREX_GUI_ENGINE_CONTROL", "0") == "1"
+ENGINE_BACKEND = os.getenv("TREX_GUI_ENGINE_BACKEND", "systemd").lower()
 STL_UNIT = os.getenv("TREX_GUI_STL_UNIT", "trex-workbench-engine.service")
 ASTF_UNIT = os.getenv("TREX_GUI_ASTF_UNIT", "trex-workbench-astf.service")
+COMPOSE_DIR = os.getenv("TREX_GUI_COMPOSE_DIR", "")
+DOCKER_SERVICE = os.getenv("TREX_GUI_DOCKER_SERVICE", "trex")
 UNIT_RE = re.compile(r"^[A-Za-z0-9_.@-]+\.service$")
+SERVICE_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 SDK = Path(os.getenv("TREX_SDK", "/opt/trex/current/automation/trex_control_plane/interactive"))
 SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
@@ -360,11 +364,25 @@ class Bench:
             raise HTTPException(
                 403,
                 "Engine mode switching is locked. Enable TREX_GUI_ALLOW_LIVE_TRAFFIC=1 and "
-                "TREX_GUI_ENGINE_CONTROL=1 with least-privilege systemd units on the host.",
+                "TREX_GUI_ENGINE_CONTROL=1 with least-privilege systemd units or Docker Compose on the host.",
             )
-        unit = STL_UNIT if body.mode == "STL" else ASTF_UNIT
-        if not UNIT_RE.match(unit):
-            raise HTTPException(500, f"Invalid configured systemd unit name: {unit}")
+
+        if ENGINE_BACKEND == "docker":
+            compose_path = Path(COMPOSE_DIR) if COMPOSE_DIR else None
+            if not compose_path or not (compose_path / "docker-compose.yml").is_file():
+                raise HTTPException(500, "TREX_GUI_COMPOSE_DIR must point to a directory containing docker-compose.yml")
+            if not SERVICE_RE.match(DOCKER_SERVICE):
+                raise HTTPException(500, f"Invalid configured Docker service name: {DOCKER_SERVICE}")
+            target_label = f"docker:{DOCKER_SERVICE}"
+            cmd = ["docker", "compose", "up", "-d", "--force-recreate", "--no-deps", DOCKER_SERVICE]
+            run_kwargs = {"cwd": str(compose_path), "env": os.environ | {"TREX_MODE": body.mode.lower()}}
+        else:
+            unit = STL_UNIT if body.mode == "STL" else ASTF_UNIT
+            if not UNIT_RE.match(unit):
+                raise HTTPException(500, f"Invalid configured systemd unit name: {unit}")
+            target_label = unit
+            cmd = ["sudo", "-n", "/usr/bin/systemctl", "start", unit]
+            run_kwargs = {}
 
         self.leave_memberships()
         self.arp_schedules.clear()
@@ -378,34 +396,35 @@ class Bench:
         self.owned = []
         self.profile = None
 
-        self.event(f"Switching live TRex engine to {body.mode} via {unit}…", "warning")
+        self.event(f"Switching live TRex engine to {body.mode} via {target_label}…", "warning")
         try:
             proc = subprocess.run(
-                ["sudo", "-n", "/usr/bin/systemctl", "start", unit],
+                cmd,
                 capture_output=True,
                 text=True,
                 timeout=30,
                 check=False,
+                **run_kwargs,
             )
         except Exception as exc:
-            raise HTTPException(409, f"Failed to invoke systemctl for {unit}: {exc}") from exc
+            raise HTTPException(409, f"Failed to switch engine ({target_label}): {exc}") from exc
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout).strip() or f"exit status {proc.returncode}"
-            raise HTTPException(409, f"Cannot start {unit}: {detail}")
+            raise HTTPException(409, f"Cannot switch {target_label}: {detail}")
 
         deadline = time.monotonic() + 25.0
         last_err = "TRex RPC server did not become ready in time"
         while time.monotonic() < deadline:
             try:
                 self.connect(Connection(driver="live", mode=body.mode))
-                self.event(f"Live TRex engine switched to {body.mode} ({unit})", "success")
+                self.event(f"Live TRex engine switched to {body.mode} ({target_label})", "success")
                 return
             except HTTPException as exc:
                 last_err = str(exc.detail)
             except Exception as exc:
                 last_err = str(exc)
             time.sleep(1.0)
-        raise HTTPException(409, f"Started {unit}, but live {body.mode} did not respond: {last_err}")
+        raise HTTPException(409, f"Started {target_label}, but live {body.mode} did not respond: {last_err}")
 
     def ports(self):
         if self.driver == "demo":

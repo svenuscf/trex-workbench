@@ -558,6 +558,49 @@ def test_engine_mode_switch_is_opt_in_and_uses_allowlisted_unit(client, monkeypa
     assert res.json()['engine_control'] is True
 
 
+def test_engine_mode_switch_docker_backend(client, monkeypatch, tmp_path):
+    (tmp_path / 'docker-compose.yml').write_text('services: {}\n')
+    connect(client)
+    api.bench.driver = 'live'
+    monkeypatch.setattr(api, 'LIVE_ENABLED', True)
+    monkeypatch.setattr(api, 'ENGINE_CONTROL', True)
+    monkeypatch.setattr(api, 'ENGINE_BACKEND', 'docker')
+    monkeypatch.setattr(api, 'COMPOSE_DIR', str(tmp_path))
+    monkeypatch.setattr(api, 'DOCKER_SERVICE', 'trex')
+
+    calls = []
+
+    class FakeProc:
+        returncode = 0
+        stdout = ''
+        stderr = ''
+
+    def fake_run(cmd, **kw):
+        calls.append((cmd, kw.get('cwd'), kw.get('env', {}).get('TREX_MODE')))
+        return FakeProc()
+
+    def fake_connect(conn):
+        api.bench.connected = True
+        api.bench.driver = conn.driver
+        api.bench.mode = conn.mode
+        api.bench.client = type('C', (), {
+            'get_port_info': lambda self: [{'index': 0, 'link': 'UP'}, {'index': 1, 'link': 'UP'}],
+            'get_acquired_ports': lambda self: [],
+            'get_stats': lambda self, ports: {},
+            'get_profiles_state': lambda self: {},
+            'get_active_ports': lambda self, owned=True: [],
+            'disconnect': lambda self, **kw: None,
+        })()
+
+    monkeypatch.setattr(api.subprocess, 'run', fake_run)
+    monkeypatch.setattr(api.bench, 'connect', fake_connect)
+
+    res = client.post('/api/engine/mode', json={'mode': 'ASTF', 'confirmation': 'SWITCH'})
+    assert res.status_code == 200
+    assert calls == [(['docker', 'compose', 'up', '-d', '--force-recreate', '--no-deps', 'trex'], str(tmp_path), 'astf')]
+    assert res.json()['mode'] == 'ASTF'
+
+
 def test_live_astf_unowned_snapshot_handles_explicit_ports_and_list_latency(client):
     class LiveASTFUnowned:
         def get_port_info(self):

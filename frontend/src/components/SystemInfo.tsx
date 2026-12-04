@@ -36,7 +36,7 @@ export function SystemInfo({ state }: SystemInfoProps) {
         <dt>Engine mode control</dt>
         <dd>
           {state.engine_control
-            ? 'Enabled (TREX_GUI_ENGINE_CONTROL=1) — UI can switch live TRex between STL and ASTF via allowlisted systemd units.'
+            ? 'Enabled (TREX_GUI_ENGINE_CONTROL=1) — UI can switch live TRex between STL and ASTF via the configured systemd or Docker Compose backend.'
             : 'Locked (default) — restart TRex manually on the host (-i --stl / -i --astf) to switch live modes.'}
         </dd>
 

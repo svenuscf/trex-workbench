@@ -58,8 +58,8 @@ export default function SwitchEngineModal({
         </div>
 
         <p className="modal-lead">
-          This will restart the TRex daemon on the host from <strong>{currentMode}</strong> into{' '}
-          <strong>{targetMode}</strong> mode via its configured systemd unit.
+          This will restart the TRex engine on the host from <strong>{currentMode}</strong> into{' '}
+          <strong>{targetMode}</strong> mode via its configured engine launcher.
         </p>
 
         <div className="confirm-spec mono">
