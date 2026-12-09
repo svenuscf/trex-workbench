@@ -22,6 +22,9 @@ export default defineConfig({
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
   use: {
     baseURL: `http://127.0.0.1:${port}`,
+    ...(process.env.TREX_E2E_CHANNEL
+      ? { browserName: 'chromium' as const, channel: process.env.TREX_E2E_CHANNEL }
+      : {}),
     viewport: { width: 1440, height: 920 },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',

@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -24,6 +25,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
+
+from .routing import BgpConfigRequest, build_bird_config, parse_bird_protocols
 
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_ENABLED = os.getenv("TREX_GUI_ALLOW_LIVE_TRAFFIC", "0") == "1"
@@ -49,6 +52,7 @@ def _normalize_mac(value: str | None, label: str) -> str | None:
     return cleaned
 SDK = Path(os.getenv("TREX_SDK", "/opt/trex/current/automation/trex_control_plane/interactive"))
 SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
+PYBIRD_PORT = int(os.getenv("TREX_PYBIRD_PORT", "4509"))
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
 
 LAB_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "20.0.0.0/24"))
@@ -152,7 +156,7 @@ class PacketFields(BaseModel):
     duration: int = Field(default=10, ge=1, le=300)
     latency: bool = True
     cps: int = Field(default=100, ge=1, le=10000)
-    response_bytes: int = Field(default=1024, ge=64, le=65536)
+    response_bytes: int = Field(default=1024, ge=64, le=1_048_576)
 
     @model_validator(mode="after")
     def validate_packet(self):
@@ -385,6 +389,13 @@ class Bench:
         self.astf_prev_tg: dict[str, tuple[float, float]] = {}
         self.memberships: dict[tuple, dict] = {}
         self.arp_schedules: dict[int, dict] = {}
+        self.bgp_config: BgpConfigRequest | None = None
+        self.bgp_active = False
+        self.bgp_ports: set[int] = set()
+        self.bgp_interfaces: dict[str, str] = {}
+        self.bgp_started = 0.0
+        self.bgp_summary: dict = {}
+        self.bgp_probe_cache: tuple[float, bool] = (0.0, False)
 
     def event(self, text: str, level="info"):
         self.events.insert(0, {"id": uuid.uuid4().hex, "time": time.time(), "text": text, "level": level})
@@ -393,6 +404,7 @@ class Bench:
     def close(self):
         self.leave_memberships()
         self.arp_schedules.clear()
+        self.bgp_clear(quiet=True)
         if self.client:
             if self.running and self.profile and self.profile.continuous:
                 self.client.stop(ports=self.profile.ports) if self.mode == "STL" else self.client.stop()
@@ -447,6 +459,7 @@ class Bench:
 
         self.leave_memberships()
         self.arp_schedules.clear()
+        self.bgp_clear(quiet=True)
         if self.client:
             self.client.disconnect(stop_traffic=False, release_ports=True)
         self.connected = True
@@ -497,6 +510,7 @@ class Bench:
 
         self.leave_memberships()
         self.arp_schedules.clear()
+        self.bgp_clear(quiet=True)
         if self.client:
             try:
                 self.client.disconnect(stop_traffic=False, release_ports=True)
@@ -577,6 +591,7 @@ class Bench:
             raise HTTPException(409, "Stop the run before releasing ports")
         self.leave_memberships()
         self.arp_schedules.clear()
+        self.bgp_clear(quiet=True)
         if self.driver == "live":
             self.client.release(ports=self.owned) if self.mode == "STL" else self.client.release()
         self.owned = []
@@ -661,7 +676,7 @@ class Bench:
         vlans_by_port, stream_ips = self._stream_arp_context(ports, announce_streams=announce_streams)
         if self.driver == "live":
             from .traffic import resolve_gateways
-            resolve_gateways(self.client, ports, vlans_by_port=vlans_by_port)
+            resolve_gateways(self.client, ports, vlans_by_port=vlans_by_port, bgp_ports=self.bgp_ports)
         probe_count = self._send_arp_probes(ports, stream_ips, include_streams=announce_streams)
         vlan_count = sum(len(v) for v in vlans_by_port.values())
         extra = []
@@ -690,7 +705,7 @@ class Bench:
             idle_port = port not in active_ports and not self.running
             if self.driver == "live" and idle_port and not auto_run:
                 from .traffic import resolve_gateways
-                resolve_gateways(self.client, [port], vlans_by_port={port: vlans_by_port.get(port, set())})
+                resolve_gateways(self.client, [port], vlans_by_port={port: vlans_by_port.get(port, set())}, bgp_ports=self.bgp_ports)
             probes = self._send_arp_probes([port], stream_ips, include_streams=body.announce_streams)
             self.arp_schedules[port] = {
                 "port": port,
@@ -803,7 +818,7 @@ class Bench:
                     vlans_by_port, stream_ips = self._stream_arp_context([port], announce_streams=row["announce_streams"])
                     if self.driver == "live" and not self.running and port not in active_ports:
                         from .traffic import resolve_gateways
-                        resolve_gateways(self.client, [port], vlans_by_port=vlans_by_port)
+                        resolve_gateways(self.client, [port], vlans_by_port=vlans_by_port, bgp_ports=self.bgp_ports)
                     probes = self._send_arp_probes([port], stream_ips, include_streams=row["announce_streams"])
                     row["cycles"] += 1
                     row["garps_sent"] += probes
@@ -986,7 +1001,7 @@ class Bench:
             if self.mode == "STL":
                 from .traffic import resolve_gateways
                 vlans_by_port, stream_ips = self._stream_arp_context(self.profile.ports, announce_streams=True)
-                resolve_gateways(self.client, self.profile.ports, vlans_by_port=vlans_by_port)
+                resolve_gateways(self.client, self.profile.ports, vlans_by_port=vlans_by_port, bgp_ports=self.bgp_ports)
                 probes = self._send_arp_probes(self.profile.ports, stream_ips, include_streams=True)
                 probe_note = f" + {probes} GW-ARP/GARP sent" if probes else ""
                 self.event(f"Gateway ARP preflight completed on configured IPv4 ports{probe_note}")
@@ -1019,6 +1034,251 @@ class Bench:
         self.stop_arp(only_auto=True)
         self.last_result = "Stopped by operator"
 
+    def _pybird_available(self, force: bool = False) -> bool:
+        if self.driver == "demo":
+            return True
+        if not self.connected:
+            return False
+        now = time.monotonic()
+        if not force and (now - self.bgp_probe_cache[0]) < 5.0:
+            return self.bgp_probe_cache[1]
+        ok = False
+        try:
+            with socket.create_connection((SERVER, PYBIRD_PORT), timeout=0.35):
+                ok = True
+        except OSError:
+            ok = False
+        self.bgp_probe_cache = (now, ok)
+        return ok
+
+    def _pybird_client(self):
+        if str(SDK) not in sys.path:
+            sys.path.insert(0, str(SDK))
+        from trex.pybird.pybird_zmq_client import PyBirdClient
+        return PyBirdClient(ip=SERVER, port=PYBIRD_PORT, verbose_level="error", sync_timeout=3)
+
+    def bgp_preview(self, body: BgpConfigRequest) -> dict:
+        built = build_bird_config(body.peers, body.route_pools)
+        return {
+            "config_preview": built["config_preview"],
+            "total_routes": built["total_routes"],
+            "routes_by_peer": built["routes_by_peer"],
+            "peers": len([p for p in body.peers if p.enabled]),
+        }
+
+    def _set_service_mode(self, ports, enabled=True, filtered=False, mask=None):
+        if self.mode == "ASTF":
+            self.client.set_service_mode(enabled=enabled, filtered=filtered, mask=mask)
+        else:
+            self.client.set_service_mode(ports=ports, enabled=enabled, filtered=filtered, mask=mask)
+
+    def bgp_apply(self, body: BgpConfigRequest):
+        self.require(True)
+        if self.running:
+            raise HTTPException(409, "Stop active traffic before modifying BGP peers or namespaces")
+        self.ports()
+        enabled_peers = [p for p in body.peers if p.enabled]
+        peer_ports = {p.port for p in enabled_peers}
+        if not peer_ports <= set(self.owned):
+            raise HTTPException(409, f"Acquire BGP peer port(s) {sorted(peer_ports)} before applying BGP")
+
+        built = build_bird_config(body.peers, body.route_pools)
+        if self.driver == "live":
+            if not self._pybird_available(force=True):
+                raise HTTPException(
+                    503,
+                    f"TRex PyBird server is not reachable at {SERVER}:{PYBIRD_PORT}. "
+                    "Start TRex with --software --bird-server and stack: linux_based.",
+                )
+            from trex.common.trex_client import BGP_MASK, NO_TCP_UDP_MASK
+            mask = BGP_MASK | NO_TCP_UDP_MASK
+            prev_specs = (
+                {(p.port, p.mac, p.local_ip, p.prefix_len, p.vlan) for p in self.bgp_config.peers if p.enabled}
+                if self.bgp_config
+                else set()
+            )
+            next_specs = {(p.port, p.mac, p.local_ip, p.prefix_len, p.vlan) for p in enabled_peers}
+            nodes_changed = (not self.bgp_active) or (prev_specs != next_specs)
+
+            all_ports = sorted(peer_ports | (self.bgp_ports & set(self.owned)))
+            removed_ports = sorted((self.bgp_ports & set(self.owned)) - peer_ports)
+            if nodes_changed and all_ports:
+                self.client.set_port_attr(ports=sorted(peer_ports), promiscuous=True)
+                self._set_service_mode(all_ports, enabled=True)
+                if hasattr(self.client, "namespace_remove_all"):
+                    try:
+                        self.client.namespace_remove_all(ports=all_ports)
+                    except Exception:
+                        pass
+                for peer in enabled_peers:
+                    kwargs = {"node_port": peer.port, "mac": peer.mac}
+                    if peer.ip_version == 4:
+                        kwargs["ipv4"] = peer.local_ip
+                        kwargs["ipv4_subnet"] = peer.prefix_len
+                    else:
+                        kwargs["ipv6_enabled"] = True
+                        kwargs["ipv6"] = peer.local_ip
+                        kwargs["ipv6_subnet"] = peer.prefix_len
+                    if peer.vlan is not None:
+                        kwargs["vlans"] = [peer.vlan]
+                    self.client.set_bird_node(**kwargs)
+                # Discover exact per-peer BIRD veth names so multiple same-subnet peers bind cleanly.
+                iface_map: dict[str, str] = {}
+                if hasattr(self.client, "set_namespace"):
+                    for port_id in sorted(peer_ports):
+                        port_peers = [p for p in enabled_peers if p.port == port_id]
+                        mac_to_name = {p.mac.lower(): p.name for p in port_peers if p.mac}
+                        try:
+                            info = self.client.set_namespace(
+                                port_id, method="get_nodes_info", macs_list=list(mac_to_name.keys())
+                            )
+                            nodes = (info or {}).get("result", {}).get("nodes", [])
+                            for node in nodes:
+                                mac = ((node.get("ether") or {}).get("src") or "").lower()
+                                veth = node.get("linux-veth-internal")
+                                if mac in mac_to_name and veth:
+                                    iface_map[mac_to_name[mac]] = veth
+                        except Exception:
+                            pass
+                self.bgp_interfaces = iface_map
+                if removed_ports and self.mode == "STL":
+                    self._set_service_mode(removed_ports, enabled=False)
+                self._set_service_mode(sorted(peer_ports), enabled=False, filtered=True, mask=mask)
+
+            if self.bgp_interfaces:
+                built = build_bird_config(body.peers, body.route_pools, peer_interfaces=self.bgp_interfaces)
+
+            pb = self._pybird_client()
+            pb.connect()
+            try:
+                pb.acquire(force=True)
+                pb.set_config(built["config"])
+            finally:
+                try:
+                    pb.release()
+                except Exception:
+                    pass
+                try:
+                    pb.disconnect()
+                except Exception:
+                    pass
+
+        self.bgp_config = body
+        self.bgp_active = True
+        self.bgp_ports = peer_ports
+        self.bgp_started = time.time()
+        self.bgp_summary = built
+        self.event(
+            f"Applied BGP BIRD config: {len(enabled_peers)} peer(s) on P{sorted(peer_ports)}, "
+            f"{built['total_routes']:,} route(s) advertised",
+            "success",
+        )
+
+    def bgp_clear(self, quiet: bool = False):
+        if not quiet:
+            self.require(True)
+            if self.running:
+                raise HTTPException(409, "Stop active traffic before withdrawing BGP peers")
+        was_active = self.bgp_active
+        prev_ports = set(self.bgp_ports)
+        if self.driver == "live" and (was_active or not quiet):
+            if self._pybird_available(force=True):
+                try:
+                    pb = self._pybird_client()
+                    pb.connect()
+                    try:
+                        pb.acquire(force=True)
+                        pb.set_empty_config()
+                    finally:
+                        try:
+                            pb.release()
+                        except Exception:
+                            pass
+                        try:
+                            pb.disconnect()
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    if not quiet:
+                        raise HTTPException(409, f"Failed to clear PyBird config: {exc}") from exc
+            if self.client and prev_ports and not self.running:
+                owned_prev = sorted(prev_ports & set(self.owned))
+                if owned_prev:
+                    try:
+                        self._set_service_mode(owned_prev, enabled=True)
+                        if hasattr(self.client, "namespace_remove_all"):
+                            self.client.namespace_remove_all(ports=owned_prev)
+                        self._set_service_mode(owned_prev, enabled=False)
+                    except Exception:
+                        pass
+
+        self.bgp_config = None
+        self.bgp_active = False
+        self.bgp_ports.clear()
+        self.bgp_interfaces.clear()
+        self.bgp_started = 0.0
+        self.bgp_summary = {}
+        if not quiet and was_active:
+            self.event("Withdrew BGP routes and stopped BIRD peers", "warning")
+
+    def _bgp_snapshot(self) -> dict:
+        available = self._pybird_available()
+        cfg = self.bgp_config
+        routes_by_peer = self.bgp_summary.get("routes_by_peer", {})
+        total_routes = self.bgp_summary.get("total_routes", 0)
+        config_preview = self.bgp_summary.get("config_preview", "")
+        err: str | None = None
+        proto_map: dict[str, dict[str, str]] = {}
+
+        if self.driver == "live" and available and self.bgp_active:
+            try:
+                pb = self._pybird_client()
+                pb.connect()
+                try:
+                    raw_info = pb.get_protocols_info()
+                    proto_map = parse_bird_protocols(raw_info)
+                finally:
+                    try:
+                        pb.disconnect()
+                    except Exception:
+                        pass
+            except Exception as exc:
+                err = str(exc)
+
+        peer_rows = []
+        if cfg:
+            since_demo = time.strftime("%H:%M:%S", time.localtime(self.bgp_started)) if self.bgp_started else ""
+            for p in cfg.peers:
+                if not p.enabled:
+                    state, info, since = "down", "Disabled", ""
+                elif self.driver == "demo":
+                    state, info, since = "up", "Established", since_demo
+                else:
+                    live = proto_map.get(p.name, {})
+                    state = live.get("state", "start")
+                    info = live.get("info", "Connecting") or state
+                    since = live.get("since", "")
+                peer_rows.append(
+                    p.model_dump()
+                    | {
+                        "state": state,
+                        "info": info,
+                        "since": since,
+                        "routes_advertised": routes_by_peer.get(p.name, 0) if p.enabled else 0,
+                    }
+                )
+
+        return {
+            "available": available,
+            "active": self.bgp_active,
+            "server_port": PYBIRD_PORT,
+            "peers": peer_rows,
+            "route_pools": [rp.model_dump() for rp in cfg.route_pools] if cfg else [],
+            "total_routes": total_routes,
+            "config_preview": config_preview,
+            "error": err,
+        }
+
     def snapshot(self):
         base = {"connected": self.connected, "driver": self.driver, "mode": self.mode,
                 "live_enabled": LIVE_ENABLED, "engine_control": LIVE_ENABLED and ENGINE_CONTROL,
@@ -1027,7 +1287,8 @@ class Bench:
                 "version": self.version, "limits": rate_limits(),
                 "sample_time": time.time(), "last_result": self.last_result,
                 "memberships": [{k: v for k, v in m.items() if k != "next"} for m in self.memberships.values()],
-                "arp_schedules": [{k: v for k, v in a.items() if k != "next"} for a in self.arp_schedules.values()]}
+                "arp_schedules": [{k: v for k, v in a.items() if k != "next"} for a in self.arp_schedules.values()],
+                "bgp": self._bgp_snapshot()}
         if not self.connected:
             return base | {"ports": [], "running": False, "metrics": None, "history": self.history, "raw": None, "port_stats": [], "stream_stats": []}
         now = time.monotonic()
@@ -1081,8 +1342,10 @@ class Bench:
                 astf_holding = min(entry.flows, int(entry.cps * 2)) if (self.running and self.mode == "ASTF") else 0
                 astf_opened = int(entry.cps * eff_elapsed) if (self.running and self.mode == "ASTF" or (self.mode == "ASTF" and self.started > 0)) else 0
                 astf_closed = max(0, astf_opened - astf_holding) if self.mode == "ASTF" else 0
+                astf_tx_bps = (astf_cps * 34.0 * 8.0) if self.mode == "ASTF" else (current * (entry.frame_size + 20) * 8)
+                astf_rx_bps = (astf_cps * entry.response_bytes * 8.0) if self.mode == "ASTF" else (rx_current * (entry.frame_size + 20) * 8)
                 stream_stats.append(row | {"available": True, "tx_pps": current, "rx_pps": rx_current,
-                    "tx_bps": current * (entry.frame_size + 20) * 8, "rx_bps": rx_current * (entry.frame_size + 20) * 8,
+                    "tx_bps": astf_tx_bps, "rx_bps": astf_rx_bps,
                     "tx_packets": count, "rx_packets": rx_count,
                     "drop_packets": drop_count,
                     "loss_pct": (drop_count / count * 100.0) if count > 0 else None,
@@ -1240,7 +1503,35 @@ class Bench:
             else:
                 self.running = self.running and active
         self.previous_tick = now
-        self.history.append({"time": time.time(), "tx": metrics["tx_bps"], "rx": metrics["rx_bps"]})
+        stream_samples = {}
+        for row in stream_stats:
+            sid = str(row.get("id"))
+            tx_pps_v = row.get("tx_pps") or 0.0
+            rx_pps_v = row.get("rx_pps") or 0.0
+            drop_pps_v = (
+                row.get("drop_rate_pps")
+                if row.get("drop_rate_pps") is not None
+                else max(0.0, tx_pps_v - rx_pps_v)
+            )
+            stream_samples[sid] = {
+                "name": row.get("name") or f"Stream {sid}",
+                "pg_id": row.get("pg_id"),
+                "port": row.get("port"),
+                "tx_bps": float(row.get("tx_bps") or 0.0),
+                "rx_bps": float(row.get("rx_bps") or 0.0),
+                "tx_pps": float(tx_pps_v),
+                "rx_pps": float(rx_pps_v),
+                "drop_pps": float(drop_pps_v),
+                "latency_us": row.get("latency_us"),
+                "cps": row.get("cps"),
+                "active_flows": row.get("active_flows"),
+            }
+        self.history.append({
+            "time": time.time(),
+            "tx": metrics["tx_bps"],
+            "rx": metrics["rx_bps"],
+            "streams": stream_samples,
+        })
         self.history = self.history[-90:]
         for port in ports:
             if self.driver == "demo":
@@ -1364,6 +1655,22 @@ def igmp_leave(body: Membership):
         bench.leave_memberships(body.ports, body.group)
         bench.event(f"IGMPv2 reporting stopped for {body.group} on {body.ports}")
     return operation(leave)
+
+
+@app.post("/api/bgp/preview")
+def bgp_preview(body: BgpConfigRequest):
+    with bench.lock:
+        return bench.bgp_preview(body)
+
+
+@app.post("/api/bgp/apply")
+def bgp_apply(body: BgpConfigRequest):
+    return operation(lambda: bench.bgp_apply(body))
+
+
+@app.post("/api/bgp/clear")
+def bgp_clear():
+    return operation(lambda: bench.bgp_clear(quiet=False))
 
 
 @app.post("/api/profile")

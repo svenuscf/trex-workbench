@@ -835,6 +835,13 @@ def test_demo_run_emits_consistent_per_pg_latency_histogram(client):
     assert s2['latency_samples'] == 0
     assert s2['latency_histogram'] == []
     assert s2['latency_p50_us'] is None and s2['latency_p99_us'] is None
+    # Per-stream history ring buffer captures every stream on each snapshot tick
+    latest_hist = state['history'][-1]
+    assert 'streams' in latest_hist
+    assert set(latest_hist['streams'].keys()) == {'1', '2'}
+    assert latest_hist['streams']['1']['pg_id'] == 4001
+    assert latest_hist['streams']['1']['tx_bps'] > 0 and latest_hist['streams']['1']['latency_us'] is not None
+    assert latest_hist['streams']['2']['latency_us'] is None
 
 
 def test_qos_qinq_vxlan_ttl_mac_validation_and_compile(client):
@@ -908,6 +915,80 @@ def test_vxlan_and_qinq_arp_context(client):
     vlans_by_port, stream_ips = api.bench._stream_arp_context([0, 1], announce_streams=True)
     assert stream_ips[0] == [('10.0.0.2', None)]
     assert vlans_by_port[1] == set() and stream_ips[1] == []
+
+
+def test_bgp_bird_config_and_validation():
+    from backend.routing import BgpConfigRequest, BgpPeer, BgpRoutePool, build_bird_config, parse_bird_protocols
+
+    req = BgpConfigRequest(
+        peers=[
+            BgpPeer(id=1, name='bgp_p0', port=0, local_ip='10.0.0.3', prefix_len=24, local_as=65000,
+                    neighbor_ip='10.0.0.1', neighbor_as=65001, hold_time=15, next_hop_self=False),
+            BgpPeer(id=2, name='bgp_v6', port=1, ip_version=6, local_ip='fd00:20::3', prefix_len=64,
+                    local_as=65002, neighbor_ip='fd00:20::1', neighbor_as=65001),
+        ],
+        route_pools=[
+            BgpRoutePool(id=1, name='v4-pool', peer_name='bgp_p0', ip_version=4,
+                         start_prefix='10.200.0.0/24', count=4, next_hop='10.0.0.2',
+                         as_path=[65100, 65200], local_pref=200, med=50, communities=['65000:100']),
+            BgpRoutePool(id=2, name='v6-pool', peer_name='bgp_v6', ip_version=6,
+                         start_prefix='fd00:200::/64', count=2, next_hop='fd00:20::2'),
+        ],
+    )
+    built = build_bird_config(req.peers, req.route_pools, peer_interfaces={'bgp_p0': 'bird-0-1-L'})
+    assert built['total_routes'] == 6
+    assert built['routes_by_peer'] == {'bgp_p0': 4, 'bgp_v6': 2}
+    cfg = built['config']
+    assert 'protocol bgp bgp_p0' in cfg
+    assert '    strict bind yes;' in cfg
+    assert '    router id 10.0.0.3;' in cfg
+    assert "    neighbor 10.0.0.1 % 'bird-0-1-L' as 65001;" in cfg
+    assert '    router id 10.255.1.2;' in cfg
+    assert 'route 10.200.0.0/24 via 10.0.0.2' in cfg
+    assert 'route 10.200.3.0/24 via 10.0.0.2' in cfg
+    assert 'bgp_path.prepend(65200); bgp_path.prepend(65100);' in cfg
+    assert 'bgp_local_pref = 200;' in cfg and 'bgp_med = 50;' in cfg
+    assert 'bgp_community.add((65000, 100));' in cfg
+    assert 'route fd00:200:0:1::/64 via fd00:20::2;' in cfg
+    assert 'next hop self off;' in cfg
+
+    parsed = parse_bird_protocols(
+        'Name       Proto      Table      State  Since         Info\n'
+        'device1    Device     ---        up     06:05:21.567\n'
+        'bgp_p0     BGP        ---        up     06:08:33.970  Established\n'
+    )
+    assert parsed['bgp_p0']['state'] == 'up' and parsed['bgp_p0']['info'] == 'Established'
+
+
+def test_bgp_demo_preview_apply_and_clear(client):
+    connect(client)
+    payload = {
+        'peers': [{'id': 1, 'name': 'bgp_p0', 'port': 0, 'local_ip': '10.0.0.3', 'prefix_len': 24,
+                   'local_as': 65000, 'neighbor_ip': '10.0.0.1', 'neighbor_as': 65001}],
+        'route_pools': [{'id': 1, 'name': 'Lab', 'peer_name': 'bgp_p0', 'start_prefix': '10.200.0.0/24',
+                         'count': 5, 'next_hop': '10.0.0.2'}],
+    }
+    # Preview works before port acquisition
+    prev = client.post('/api/bgp/preview', json=payload)
+    assert prev.status_code == 200 and prev.json()['total_routes'] == 5
+    # Apply requires port acquisition first
+    assert client.post('/api/bgp/apply', json=payload).status_code == 409
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    applied = client.post('/api/bgp/apply', json=payload)
+    assert applied.status_code == 200
+    bgp = applied.json()['bgp']
+    assert bgp['active'] is True and bgp['total_routes'] == 5
+    assert bgp['peers'][0]['info'] == 'Established' and bgp['peers'][0]['routes_advertised'] == 5
+    # Reject injection attempts and 192.168/16 management networks
+    for bad_peer in [
+        {'name': 'bad;name', 'local_ip': '10.0.0.3', 'neighbor_ip': '10.0.0.1'},
+        {'name': 'mgmt', 'local_ip': '192.168.1.3', 'neighbor_ip': '192.168.1.1'},
+    ]:
+        bad = {'peers': [{'id': 1, 'port': 0, **bad_peer}], 'route_pools': []}
+        assert client.post('/api/bgp/preview', json=bad).status_code == 422
+    cleared = client.post('/api/bgp/clear', json={})
+    assert cleared.status_code == 200 and cleared.json()['bgp']['active'] is False
+
 
 
 

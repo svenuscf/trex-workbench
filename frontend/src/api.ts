@@ -299,6 +299,23 @@ export function estimateStreamL2Mbps(stream: Stream, portSpeedGbps = 10): number
   return wireBytes > 0 ? l1 * (stream.frame_size / wireBytes) : 0;
 }
 
+export function estimateAstfL7Mbps(stream: Pick<Stream, 'cps' | 'response_bytes'>): number {
+  const cps = Number.isFinite(stream.cps) ? Math.max(0, stream.cps) : 0;
+  const resp = Number.isFinite(stream.response_bytes) ? Math.max(0, stream.response_bytes) : 0;
+  // 34-byte HTTP GET request + configured HTTP response payload per transaction
+  return (cps * (resp + 34) * 8) / 1e6;
+}
+
+export function estimateAstfL1Mbps(stream: Pick<Stream, 'cps' | 'response_bytes'>): number {
+  const cps = Number.isFinite(stream.cps) ? Math.max(0, stream.cps) : 0;
+  const resp = Number.isFinite(stream.response_bytes) ? Math.max(0, stream.response_bytes) : 0;
+  // Approximate wire bytes per TCP transaction: 3-way handshake + GET + ceil(resp/1448) data segs + ACKs + FINs
+  const dataSegs = Math.max(1, Math.ceil(resp / 1448));
+  const dataWireBytes = resp + dataSegs * (54 + 4 + 20); // Eth+IP+TCP(54) + FCS(4) + IFG/Preamble(20)
+  const ctrlWireBytes = (6 + Math.ceil(dataSegs / 2)) * (64 + 20) + (34 + 54 + 4 + 20);
+  return (cps * (dataWireBytes + ctrlWireBytes) * 8) / 1e6;
+}
+
 export function estimateBurstDurationSec(stream: Stream, portSpeedGbps = 10): number | null {
   if (stream.tx_mode === 'continuous') return null;
   const pps = Math.max(1e-6, estimateStreamPps(stream, portSpeedGbps));

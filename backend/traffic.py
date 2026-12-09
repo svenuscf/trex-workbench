@@ -3,12 +3,13 @@ import ipaddress
 import math
 
 
-def resolve_gateways(client, ports, vlans_by_port=None):
-    """Refresh L3 neighbours before transmission; always leave service mode off."""
+def resolve_gateways(client, ports, vlans_by_port=None, bgp_ports=None):
+    """Refresh L3 neighbours before transmission; preserve filtered BGP service mode if active."""
     routed = [p['index'] for p in client.get_port_info()
               if p['index'] in ports and p.get('layer_mode') == 'IPv4']
     if not routed:
         return
+    bgp_set = set(bgp_ports or ())
     client.set_service_mode(ports=routed, enabled=True)
     try:
         client.resolve(ports=routed, retries=2, verbose=False)
@@ -17,7 +18,17 @@ def resolve_gateways(client, ports, vlans_by_port=None):
                 for vlan in sorted({v for v in vlans_by_port.get(port_id, ()) if v is not None}):
                     client.resolve(ports=[port_id], retries=2, verbose=False, vlan=vlan)
     finally:
-        client.set_service_mode(ports=routed, enabled=False)
+        plain_ports = [p for p in routed if p not in bgp_set]
+        keep_bgp_ports = [p for p in routed if p in bgp_set]
+        if plain_ports:
+            client.set_service_mode(ports=plain_ports, enabled=False)
+        if keep_bgp_ports:
+            try:
+                from trex.common.trex_client import BGP_MASK, NO_TCP_UDP_MASK
+                mask = BGP_MASK | NO_TCP_UDP_MASK
+            except ImportError:
+                mask = 3
+            client.set_service_mode(ports=keep_bgp_ports, enabled=False, filtered=True, mask=mask)
 
 
 def stream_id(result):
@@ -174,10 +185,14 @@ def compile_astf(entries):
     templates = []
     for stream in entries:
         request = b'GET /bench HTTP/1.1\r\nHost: lab\r\n\r\n'
-        response = b'x' * stream.response_bytes
         client, server = ASTFProgram(), ASTFProgram()
-        client.send(request); client.recv(len(response))
-        server.recv(len(request)); server.send(response)
+        client.send(request); client.recv(stream.response_bytes)
+        server.recv(len(request))
+        remaining = stream.response_bytes
+        while remaining > 0:
+            chunk = min(65536, remaining)
+            server.send(b'x' * chunk)
+            remaining -= chunk
         end = str(ipaddress.IPv4Address(int(ipaddress.IPv4Address(stream.src_ip)) + stream.flows - 1))
         gen = ASTFIPGen(
             glob=ASTFIPGenGlobal(ip_offset='1.0.0.0'),

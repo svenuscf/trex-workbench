@@ -11,7 +11,14 @@ import {
   Upload,
 } from 'lucide-react';
 import type { Limits, Mode, Port, Stream, ValidationIssue } from '../types';
-import { estimateStreamL1Mbps, formatDscpLabel, formatEcnLabel, formatNumber } from '../api';
+import {
+  estimateAstfL7Mbps,
+  estimateStreamL1Mbps,
+  formatBitrate,
+  formatDscpLabel,
+  formatEcnLabel,
+  formatNumber,
+} from '../api';
 import { TRAFFIC_PRESETS, type TrafficPreset } from '../presets';
 import { computePortBudgets } from '../validation';
 import StreamEditor from './StreamEditor';
@@ -100,6 +107,12 @@ export default function TrafficTable({
       ? streams
           .filter((s) => s.enabled)
           .reduce((acc, s) => acc + (Number.isFinite(s.cps) ? s.cps : 0), 0)
+      : 0;
+  const totalAstfL7Bps =
+    mode === 'ASTF'
+      ? streams
+          .filter((s) => s.enabled)
+          .reduce((acc, s) => acc + estimateAstfL7Mbps(s) * 1e6, 0)
       : 0;
   const globalIssues = issues.filter((i) => i.streamId === undefined);
   const activeStream = streams.find((s) => s.id === activeId) ?? streams[0];
@@ -282,7 +295,8 @@ export default function TrafficTable({
             ) : (
               <div className={`budget-chip ${totalAstfCps > 10000 ? 'over' : ''}`}>
                 <span className="mono">
-                  <strong>{totalAstfCps.toLocaleString()}</strong> / 10,000 CPS
+                  <strong>{totalAstfCps.toLocaleString()}</strong> / 10,000 CPS ·{' '}
+                  <strong>{formatBitrate(totalAstfL7Bps)}</strong> L7
                 </span>
                 <div className="budget-bar" aria-hidden="true">
                   <div
@@ -476,7 +490,12 @@ export default function TrafficTable({
                         <small className="cell-sub">{formatNumber(estL1, 1, 2)} Mbps L1</small>
                       </div>
                     ) : (
-                      <strong>{entry.cps.toLocaleString()} CPS</strong>
+                      <div className="rate-cell">
+                        <strong>{entry.cps.toLocaleString()} CPS</strong>
+                        <small className="cell-sub">
+                          {formatBitrate(estimateAstfL7Mbps(entry) * 1e6)} L7
+                        </small>
+                      </div>
                     )}
                   </td>
 

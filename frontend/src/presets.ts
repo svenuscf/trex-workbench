@@ -339,10 +339,42 @@ export const TRAFFIC_PRESETS: TrafficPreset[] = [
     id: 'astf-http-heavy',
     mode: 'ASTF',
     category: 'Stateful',
-    title: 'HTTP Heavy (64 KiB · Routed Pool)',
-    summary: '20 CPS · 256 client IPs (requires routed return) · 64 KiB response',
+    title: 'HTTP Heavy (64 KiB · ~10 Mbps)',
+    summary: '20 CPS · 16 client IPs · 64 KiB response (~10.5 Mbps L7)',
     build: () => [
-      { name: 'HTTP Heavy 64 KiB', protocol: 'TCP', latency: false, cps: 20, flows: 256, response_bytes: 65536, dst_port: 8443 },
+      { name: 'HTTP Heavy 64 KiB', protocol: 'TCP', latency: false, cps: 20, flows: 16, response_bytes: 65536, dst_port: 8443 },
+    ],
+  },
+  {
+    id: 'astf-http-100m',
+    mode: 'ASTF',
+    category: 'Stateful',
+    title: 'HTTP Throughput (~100 Mbps L7)',
+    summary: '191 CPS · 64 KiB response (~100 Mbps L7 / ~106 Mbps L1)',
+    build: () => [
+      { name: 'HTTP ~100 Mbps (64 KiB)', protocol: 'TCP', latency: false, cps: 191, flows: 64, response_bytes: 65536, dst_port: 8081 },
+    ],
+  },
+  {
+    id: 'astf-http-1g',
+    mode: 'ASTF',
+    category: 'Stateful',
+    title: 'HTTP Throughput (~1 Gbps L7)',
+    summary: '477 CPS · 256 KiB response (~1.0 Gbps L7 / ~1.06 Gbps L1)',
+    build: () => [
+      { name: 'HTTP ~1 Gbps (256 KiB)', protocol: 'TCP', latency: false, cps: 477, flows: 128, response_bytes: 262144, dst_port: 8082 },
+    ],
+  },
+  {
+    id: 'astf-multi-app-mix',
+    mode: 'ASTF',
+    category: 'Stateful',
+    title: 'Multi-App Mix (3 templates)',
+    summary: 'HTTP Small 1 KiB (:80) + API 16 KiB (:8080) + Bulk 64 KiB (:8443)',
+    build: () => [
+      { name: 'Web Small 1 KiB', protocol: 'TCP', latency: false, cps: 80, flows: 16, response_bytes: 1024, dst_port: 80 },
+      { name: 'API Medium 16 KiB', protocol: 'TCP', latency: false, cps: 40, flows: 16, response_bytes: 16384, dst_port: 8080 },
+      { name: 'Bulk Heavy 64 KiB', protocol: 'TCP', latency: false, cps: 25, flows: 16, response_bytes: 65536, dst_port: 8443 },
     ],
   },
 ];

@@ -143,7 +143,10 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
   }, [filteredStreams, sortKey, sortDir]);
 
   const maxPortTxBps = Math.max(1, ...ports.map((p) => p.tx_bps ?? 0));
-  const maxStreamTxBps = Math.max(1, ...streams.map((s) => s.tx_bps ?? 0));
+  const maxStreamTxBps = Math.max(
+    1,
+    ...streams.map((s) => Math.max(s.tx_bps ?? 0, s.rx_bps ?? 0)),
+  );
 
   const copyJson = (id: number, payload: unknown) => {
     navigator.clipboard
@@ -295,15 +298,16 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
             </colgroup>
           ) : (
             <colgroup>
-              <col style={{ width: '17%' }} />
-              <col style={{ width: '8%' }} />
+              <col style={{ width: '15%' }} />
+              <col style={{ width: '7%' }} />
+              <col style={{ width: '13%' }} />
+              <col style={{ width: '9%' }} />
+              <col style={{ width: '9%' }} />
               <col style={{ width: '10%' }} />
-              <col style={{ width: '10%' }} />
-              <col style={{ width: '12%' }} />
-              <col style={{ width: '11%' }} />
-              <col style={{ width: '12%' }} />
-              <col style={{ width: '12%' }} />
-              <col style={{ width: '8%' }} />
+              <col style={{ width: '9%' }} />
+              <col style={{ width: '10.5%' }} />
+              <col style={{ width: '10.5%' }} />
+              <col style={{ width: '7%' }} />
             </colgroup>
           )}
 
@@ -337,6 +341,7 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
               <tr>
                 <SortHeader label="Template group" column="id" />
                 <th>Group</th>
+                <SortHeader label="Tx / Rx L7" column="rx_bps" className="tx" />
                 <SortHeader label="Sessions / s" column="cps" className="tx" numeric />
                 <SortHeader label="Holding" column="active_flows" className="rx" numeric />
                 <SortHeader label="Opened / Closed" column="sessions_opened" numeric />
@@ -557,6 +562,32 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
                           </>
                         ) : (
                           <>
+                            <td className="mono">
+                              <div className="pair-stack">
+                                <div className="bar-cell pair-bar">
+                                  <span className="dir-tag tx">T</span>
+                                  <strong className="tx">{formatBitrate(r.tx_bps)}</strong>
+                                  <div className="cell-bar tx" aria-hidden="true">
+                                    <div
+                                      style={{
+                                        width: `${r.tx_bps != null && r.tx_bps > 0 ? Math.min(100, (r.tx_bps / maxStreamTxBps) * 100) : 0}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                                <div className="bar-cell pair-bar">
+                                  <span className="dir-tag rx">R</span>
+                                  <strong className="rx">{formatBitrate(r.rx_bps)}</strong>
+                                  <div className="cell-bar rx" aria-hidden="true">
+                                    <div
+                                      style={{
+                                        width: `${r.rx_bps != null && r.rx_bps > 0 ? Math.min(100, (r.rx_bps / maxStreamTxBps) * 100) : 0}%`,
+                                      }}
+                                    />
+                                  </div>
+                                </div>
+                              </div>
+                            </td>
                             <td className="mono col-num">
                               <strong>
                                 {r.cps == null ? '—' : `${formatFixed(r.cps, 1, 1)}`}
@@ -639,7 +670,7 @@ export default function Statistics({ ports, streams, mode, source }: StatisticsP
 
                       {isOpen && (
                         <tr className="raw-inspect-row">
-                          <td colSpan={9}>
+                          <td colSpan={mode === 'ASTF' ? 10 : 9}>
                             <div className="raw-inspect-box">
                               {mode === 'STL' && r.latency !== false && (
                                 <LatencyHistogram

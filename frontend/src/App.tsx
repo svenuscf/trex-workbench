@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw, WifiOff, X } from 'lucide-react';
 import type {
+  BgpPeer,
+  BgpRoutePool,
   Driver,
   EndpointGroup,
   Mode,
@@ -29,10 +31,12 @@ import StatusStrip from './components/StatusStrip';
 import PortGrid from './components/PortGrid';
 import Protocols from './components/Protocols';
 import EndpointGroups from './components/EndpointGroups';
+import BgpRouting from './components/BgpRouting';
 import TrafficTable from './components/TrafficTable';
 import ThroughputChart from './components/ThroughputChart';
 import RunControl from './components/RunControl';
 import Statistics from './components/Statistics';
+import StreamTelemetryChart from './components/StreamTelemetryChart';
 import LatencyHistogram from './components/LatencyHistogram';
 import EventLog from './components/EventLog';
 import { SessionCounters, SystemInfo } from './components/SystemInfo';
@@ -421,6 +425,84 @@ export default function App() {
     markDraft();
   }
 
+  function handleSendTrafficToBgpPool(pool: BgpRoutePool, peer?: BgpPeer) {
+    const existing = draft.streams;
+    const id = Math.max(0, ...existing.map((s) => s.id)) + 1;
+    const pgId = Math.max(1000, ...existing.map((s) => s.pg_id)) + 1;
+    const advPort = peer?.port ?? 0;
+    const txPort = selected.find((p) => p !== advPort) ?? (advPort === 0 ? 1 : 0);
+    const baseNet = pool.start_prefix.split('/')[0].trim();
+    let dstIp = baseNet;
+    if (pool.ip_version === 4) {
+      const octets = baseNet.split('.').map(Number);
+      if (octets.length === 4 && octets.every((n) => Number.isInteger(n))) {
+        octets[3] = Math.min(254, octets[3] + 10);
+        dstIp = octets.join('.');
+      }
+    } else {
+      dstIp = baseNet.endsWith('::') ? `${baseNet}10` : baseNet;
+    }
+    const isOdd = txPort % 2 === 1;
+    const srcIp =
+      pool.ip_version === 6
+        ? isOdd
+          ? 'fd00:20::2'
+          : 'fd00:10::2'
+        : isOdd
+          ? '20.0.0.2'
+          : '10.0.0.2';
+
+    const usedAstfPorts = new Set(existing.map((s) => s.dst_port));
+    let astfPort = 80;
+    while (usedAstfPorts.has(astfPort) && astfPort < 65535) astfPort += 1;
+
+    const created =
+      mode === 'ASTF'
+        ? normalizeStream(
+            {
+              id,
+              pg_id: pgId,
+              port: 0,
+              name: `BGP HTTP → ${pool.name}`,
+              ip_version: 4,
+              protocol: 'TCP',
+              src_ip: advPort % 2 === 0 ? dstIp : '10.0.0.2',
+              dst_ip: advPort % 2 === 0 ? '20.0.0.2' : dstIp,
+              dst_port: astfPort,
+              cps: 50,
+              flows: Math.min(16, Math.max(1, pool.count)),
+              response_bytes: 1024,
+              latency: false,
+              enabled: true,
+            },
+            id,
+            0,
+          )
+        : normalizeStream(
+            {
+              id,
+              pg_id: pgId,
+              port: txPort,
+              name: `BGP → ${pool.name}`,
+              ip_version: pool.ip_version,
+              protocol: 'UDP',
+              src_ip: srcIp,
+              dst_ip: dstIp,
+              frame_size: 128,
+              rate: 500,
+              unit: 'pps',
+              latency: true,
+              enabled: true,
+            },
+            id,
+            txPort,
+          );
+    setDraft((prev) => ({ ...prev, streams: [...prev.streams, created].slice(0, 64) }));
+    setActiveId(id);
+    setEditorOpen(true);
+    markDraft();
+  }
+
   async function handleCompile() {
     const payload = profileToPayload(mode, draft, selected);
     const result = await act('profile', payload, 'apply');
@@ -714,6 +796,20 @@ export default function App() {
                 />
               )}
 
+              <BgpRouting
+                bgp={state.bgp}
+                driver={state.driver}
+                ports={state.ports}
+                selectedPorts={selected}
+                owned={owned}
+                writeable={writeable}
+                frozen={frozen}
+                busy={busy}
+                onApply={(body) => act('bgp/apply', body, 'bgp/apply')}
+                onClear={() => act('bgp/clear', {}, 'bgp/clear')}
+                onSendTrafficToPool={handleSendTrafficToBgpPool}
+              />
+
               <TrafficTable
                 mode={mode}
                 streams={draft.streams}
@@ -780,6 +876,11 @@ export default function App() {
               mode={state.mode}
               source={state.driver}
             />
+          )}
+
+          {(section === 'results' ||
+            (section === 'workspace' && (state.stream_stats?.length ?? 0) > 0)) && (
+            <StreamTelemetryChart state={state} />
           )}
 
           {(section === 'results' ||

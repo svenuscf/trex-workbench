@@ -192,6 +192,19 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await histPanel.getByRole('tab').nth(1).click();
     await expect(histPanel.getByRole('tab').nth(1)).toHaveAttribute('aria-selected', 'true');
 
+    // Dedicated Per-Stream Flow Telemetry chart: Stacked/Lines, metric switch, series toggle
+    const sfPanel = page.locator('.stream-chart-panel');
+    await expect(sfPanel).toBeVisible();
+    await expect(sfPanel.locator('.stream-legend-pill')).toHaveCount(2);
+    await sfPanel.getByRole('button', { name: 'Stacked', exact: true }).click();
+    await expect(sfPanel.getByRole('button', { name: 'Stacked', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await sfPanel.getByRole('button', { name: 'Latency (us)', exact: true }).click();
+    await expect(sfPanel.getByRole('button', { name: 'Stacked', exact: true })).toBeDisabled();
+    await sfPanel.getByRole('button', { name: 'L1 Throughput', exact: true }).click();
+    await sfPanel.locator('.stream-legend-pill').first().click();
+    await expect(sfPanel.locator('.stream-legend-pill').first()).toHaveAttribute('aria-pressed', 'false');
+    await sfPanel.getByRole('button', { name: /Show all/i }).click();
+
     // Toggle latency OFF on row 2 via 1-click LAT button and verify 'Off' tag renders after compile
     await page.locator('tbody tr.traffic-row').nth(1).locator('.lat-toggle').click();
     await expect(page.locator('tbody tr.traffic-row').nth(1).locator('.lat-toggle')).toHaveText('LAT OFF');
@@ -266,12 +279,17 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(inspector.getByText(/Duplicate destination port 80/i).first()).toBeVisible();
 
     await inspector.getByLabel('Destination TCP port').fill('81');
+    // Dial 1 Gbps target L7 throughput via Workload & Payload quick-dial (auto-scales CPS & payload up to 1 MiB)
+    await inspector.getByRole('tab', { name: /Workload & Payload/i }).click();
+    await inspector.getByRole('button', { name: '1G', exact: true }).click();
+    await expect(page.locator('.traffic-panel')).toContainText(/1\.00 Gbps L7/i);
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 templates/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
     await expect(page.locator('.status-strip').getByText('Sessions / sec')).toBeVisible();
     await expect(page.locator('.status-strip').getByText('Holding sessions')).toBeVisible();
     const statsPanel = page.locator('.stats-panel');
     await statsPanel.getByRole('tab', { name: /Templates/i }).click();
+    await expect(statsPanel.getByRole('button', { name: 'Tx / Rx L7', exact: true })).toBeVisible();
     await expect(statsPanel.getByRole('button', { name: 'Sessions / s', exact: true })).toBeVisible();
     await expect(statsPanel.getByRole('button', { name: 'Holding', exact: true })).toBeVisible();
   });
@@ -440,6 +458,35 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(page.locator('.traffic-table')).toContainText('AF31(26)/ECT(0)');
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
+  });
+
+  test('BGP Routing panel: preview bird.conf, apply peers & inject routes, send traffic, withdraw', async ({
+    page,
+  }) => {
+    await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
+
+    const bgpPanel = page.locator('.bgp-panel');
+    await bgpPanel.getByRole('button', { name: /BGP ROUTING/i }).click();
+    await bgpPanel.getByRole('button', { name: /Dual-port \(P0 \+ P1\)/i }).click();
+    await bgpPanel.getByRole('button', { name: /Add peer/i }).click();
+    await bgpPanel.getByRole('button', { name: /Preview bird\.conf/i }).click();
+    await expect(bgpPanel.locator('.bgp-preview-box pre')).toContainText('protocol bgp bgp_p0');
+    await expect(bgpPanel.locator('.bgp-preview-box pre')).toContainText('protocol bgp bgp_p1');
+    await expect(bgpPanel.locator('.bgp-preview-box pre')).toContainText('router id 20.0.0.3;');
+    await expect(bgpPanel.locator('.bgp-preview-box pre')).toContainText('route 10.200.0.0/24 via 10.0.0.2');
+
+    await bgpPanel.getByRole('button', { name: /Apply BGP & inject/i }).click();
+    await expect(bgpPanel).toContainText('BGP ACTIVE');
+    await expect(bgpPanel).toContainText('3/3 Established');
+
+    // Bridge injected route pool straight into Traffic Matrix and compile
+    await bgpPanel.getByRole('button', { name: /Send traffic/i }).first().click();
+    await expect(page.locator('.traffic-table')).toContainText('10.200.0.10');
+    await page.locator('.traffic-panel').getByRole('button', { name: /Compile 3 streams/i }).click();
+    await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
+
+    await bgpPanel.getByRole('button', { name: /Withdraw & stop BGP/i }).click();
+    await expect(bgpPanel).not.toContainText('BGP ACTIVE');
   });
 
   test('narrow viewport renders without horizontal page overflow', async ({ page }) => {

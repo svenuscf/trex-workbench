@@ -666,13 +666,13 @@ export function validateProfile(params: {
           message: `${prefix}: CPS must be 1–10,000.`,
         });
       }
-      if (!Number.isFinite(s.response_bytes) || s.response_bytes < 64 || s.response_bytes > 65536) {
+      if (!Number.isFinite(s.response_bytes) || s.response_bytes < 64 || s.response_bytes > 1_048_576) {
         issues.push({
           id: `resp-${s.id}`,
           streamId: s.id,
           field: 'response_bytes',
           tab: 'rate',
-          message: `${prefix}: Response size must be 64–65,536 bytes.`,
+          message: `${prefix}: Response size must be 64–1,048,576 bytes (1 MiB).`,
         });
       }
     }

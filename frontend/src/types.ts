@@ -115,10 +115,25 @@ export interface Metrics {
   session_drops?: number | null;
 }
 
+export interface StreamSample {
+  name: string;
+  pg_id?: number | null;
+  port?: number | null;
+  tx_bps: number;
+  rx_bps: number;
+  tx_pps: number;
+  rx_pps: number;
+  drop_pps: number;
+  latency_us?: number | null;
+  cps?: number | null;
+  active_flows?: number | null;
+}
+
 export interface HistoryPoint {
   time: number;
   tx: number;
   rx: number;
+  streams?: Record<string, StreamSample>;
 }
 
 export interface EventItem {
@@ -152,6 +167,58 @@ export interface ArpScheduleItem {
   last_sent: number;
   next_send?: number;
   expires: number | null;
+}
+
+export interface BgpPeer {
+  id: number;
+  name: string;
+  port: number;
+  ip_version: IpVersion;
+  local_ip: string;
+  prefix_len: number;
+  local_as: number;
+  neighbor_ip: string;
+  neighbor_as: number;
+  vlan: number | null;
+  mac?: string | null;
+  router_id?: string | null;
+  hold_time: number;
+  connect_retry: number;
+  next_hop_self: boolean;
+  enabled: boolean;
+}
+
+export interface BgpPeerStatus extends BgpPeer {
+  state: string;
+  info: string;
+  since: string;
+  routes_advertised: number;
+}
+
+export interface BgpRoutePool {
+  id: number;
+  name: string;
+  peer_name: string;
+  ip_version: IpVersion;
+  start_prefix: string;
+  count: number;
+  next_hop: string;
+  as_path: number[];
+  local_pref: number | null;
+  med: number | null;
+  communities: string[];
+  enabled: boolean;
+}
+
+export interface BgpState {
+  available: boolean;
+  active: boolean;
+  server_port: number;
+  peers: BgpPeerStatus[];
+  route_pools: BgpRoutePool[];
+  total_routes: number;
+  config_preview: string;
+  error: string | null;
 }
 
 export interface LatencyBucket {
@@ -238,6 +305,7 @@ export interface Snapshot {
   stream_stats: Counter[];
   memberships?: Membership[];
   arp_schedules?: ArpScheduleItem[];
+  bgp?: BgpState;
   limits?: Limits;
 }
 

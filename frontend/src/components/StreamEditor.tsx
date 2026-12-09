@@ -14,9 +14,12 @@ import type {
 import {
   calculatePayloadBytes,
   compact,
+  estimateAstfL1Mbps,
+  estimateAstfL7Mbps,
   estimateBurstDurationSec,
   estimateStreamL1Mbps,
   estimateStreamL2Mbps,
+  formatBitrate,
   formatDscpLabel,
   formatEcnLabel,
   formatNumber,
@@ -87,7 +90,33 @@ export default function StreamEditor({
   const minBytes = minFrameBytes(stream);
   const estL1 = estimateStreamL1Mbps(stream, txPortSpeed);
   const estL2 = estimateStreamL2Mbps(stream, txPortSpeed);
+  const astfL7Mbps = estimateAstfL7Mbps(stream);
+  const astfL1Mbps = estimateAstfL1Mbps(stream);
   const burstSec = estimateBurstDurationSec(stream, txPortSpeed);
+
+  const [astfTargetUnit, setAstfTargetUnit] = useState<'mbps' | 'gbps'>('mbps');
+
+  const applyAstfTargetMbps = (targetMbps: number) => {
+    if (!Number.isFinite(targetMbps) || targetMbps <= 0) return;
+    const targetBps = targetMbps * 1e6;
+    // Pick a sensible response payload if the current one would exceed 10,000 CPS
+    let resp = Math.max(64, Math.min(1_048_576, stream.response_bytes || 1024));
+    let cps = Math.round(targetBps / ((resp + 34) * 8));
+    if (cps > 10_000) {
+      for (const candidate of [16384, 65536, 262144, 1_048_576]) {
+        if (candidate >= resp) {
+          const c = Math.round(targetBps / ((candidate + 34) * 8));
+          if (c <= 10_000) {
+            resp = candidate;
+            cps = c;
+            break;
+          }
+        }
+      }
+    }
+    cps = Math.max(1, Math.min(10_000, cps));
+    onUpdate({ cps, response_bytes: resp });
+  };
 
   const isIcmp = stream.protocol === 'ICMP' || stream.protocol === 'ICMPv6';
 
@@ -195,7 +224,8 @@ export default function StreamEditor({
               ) : (
                 <>
                   TCP template · {stream.cps.toLocaleString()} CPS ·{' '}
-                  {stream.response_bytes.toLocaleString()} B response
+                  {stream.response_bytes.toLocaleString()} B · Est.{' '}
+                  {formatBitrate(astfL7Mbps * 1e6)} L7 / {formatBitrate(astfL1Mbps * 1e6)} L1
                 </>
               )}
             </span>
@@ -1172,7 +1202,106 @@ export default function StreamEditor({
           </div>
         ) : (
           <div className="inspector-form">
-            <div className="fields three">
+            <div className="fields two">
+              <div className="field">
+                <span>Target L7 throughput (auto-calculates CPS &amp; payload)</span>
+                <div className="frame-size-row">
+                  <div className="ep-rate-inline">
+                    <input
+                      aria-label="ASTF target throughput"
+                      type="number"
+                      min={0.1}
+                      step="any"
+                      className="mono"
+                      value={
+                        astfTargetUnit === 'gbps'
+                          ? Number((astfL7Mbps / 1000).toFixed(3))
+                          : Number(astfL7Mbps.toFixed(2))
+                      }
+                      disabled={frozen}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v > 0) {
+                          applyAstfTargetMbps(astfTargetUnit === 'gbps' ? v * 1000 : v);
+                        }
+                      }}
+                    />
+                    <select
+                      aria-label="ASTF throughput unit"
+                      value={astfTargetUnit}
+                      disabled={frozen}
+                      onChange={(e) => setAstfTargetUnit(e.target.value as 'mbps' | 'gbps')}
+                    >
+                      <option value="mbps">Mbps</option>
+                      <option value="gbps">Gbps</option>
+                    </select>
+                  </div>
+                  <div className="preset-group" role="group" aria-label="ASTF throughput presets">
+                    {[
+                      { label: '10M', mbps: 10 },
+                      { label: '100M', mbps: 100 },
+                      { label: '1G', mbps: 1000 },
+                      { label: '5G', mbps: 5000 },
+                      { label: '10G', mbps: 10000 },
+                    ].map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className="preset-btn mono"
+                        disabled={frozen}
+                        onClick={() => applyAstfTargetMbps(p.mbps)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <small>
+                  Est. {formatBitrate(astfL7Mbps * 1e6)} L7 · {formatBitrate(astfL1Mbps * 1e6)} L1
+                  wire (CPS × response payload)
+                </small>
+              </div>
+
+              <div className="field">
+                <span>Response payload (B, up to 1 MiB)</span>
+                <div className="frame-size-row">
+                  <input
+                    aria-label="Response payload (B)"
+                    type="number"
+                    min={64}
+                    max={1048576}
+                    className={`mono ${fieldError('response_bytes') ? 'invalid' : ''}`}
+                    value={stream.response_bytes}
+                    disabled={frozen}
+                    onChange={(e) => onUpdate({ response_bytes: Number(e.target.value) })}
+                  />
+                  <div className="preset-group" role="group" aria-label="ASTF payload presets">
+                    {[
+                      { label: '1K', bytes: 1024 },
+                      { label: '16K', bytes: 16384 },
+                      { label: '64K', bytes: 65536 },
+                      { label: '256K', bytes: 262144 },
+                      { label: '1M', bytes: 1048576 },
+                    ].map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        className={`preset-btn mono ${stream.response_bytes === p.bytes ? 'active' : ''}`}
+                        disabled={frozen}
+                        onClick={() => onUpdate({ response_bytes: p.bytes })}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {fieldError('response_bytes') && (
+                  <small className="field-error">{fieldError('response_bytes')}</small>
+                )}
+              </div>
+            </div>
+
+            <div className="fields two">
               <label className="field">
                 <span>Connections / second (CPS)</span>
                 <input
@@ -1200,22 +1329,6 @@ export default function StreamEditor({
                 />
                 {fieldError('flows') && (
                   <small className="field-error">{fieldError('flows')}</small>
-                )}
-              </label>
-
-              <label className="field">
-                <span>Response payload (B)</span>
-                <input
-                  type="number"
-                  min={64}
-                  max={65536}
-                  className={`mono ${fieldError('response_bytes') ? 'invalid' : ''}`}
-                  value={stream.response_bytes}
-                  disabled={frozen}
-                  onChange={(e) => onUpdate({ response_bytes: Number(e.target.value) })}
-                />
-                {fieldError('response_bytes') && (
-                  <small className="field-error">{fieldError('response_bytes')}</small>
                 )}
               </label>
             </div>
