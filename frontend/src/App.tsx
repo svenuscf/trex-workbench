@@ -42,6 +42,7 @@ import EventLog from './components/EventLog';
 import { SessionCounters, SystemInfo } from './components/SystemInfo';
 import StartConfirmModal from './components/StartConfirmModal';
 import SwitchEngineModal from './components/SwitchEngineModal';
+import StressWizardModal from './components/StressWizardModal';
 
 function makeInitialDraft(mode: Mode): ProfileDraft {
   return {
@@ -79,6 +80,7 @@ export default function App() {
   const [editorOpen, setEditorOpen] = useState<boolean>(true);
   const [dirty, setDirty] = useState<boolean>(true);
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false);
+  const [stressWizardOpen, setStressWizardOpen] = useState<boolean>(false);
   const [switchModalTarget, setSwitchModalTarget] = useState<Mode | null>(null);
   const [busy, setBusy] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
@@ -828,6 +830,7 @@ export default function App() {
                 onCloseEditor={() => setEditorOpen(false)}
                 onToggleEnable={handleToggleEnable}
                 onAdd={handleAddStream}
+                onOpenStressWizard={() => setStressWizardOpen(true)}
                 onApplyPreset={handleApplyPreset}
                 onDuplicate={handleDuplicateStream}
                 onRemove={handleRemoveStream}
@@ -949,6 +952,20 @@ export default function App() {
           switching={busy === 'engine/mode'}
           onCancel={() => setSwitchModalTarget(null)}
           onConfirm={() => void handleConfirmEngineSwitch()}
+        />
+      )}
+
+      {stressWizardOpen && (
+        <StressWizardModal
+          ports={state.ports}
+          selectedPorts={selected}
+          limits={limits}
+          existingStreams={draft.streams}
+          onCancel={() => setStressWizardOpen(false)}
+          onGenerate={(created, replace) => {
+            handleGenerateFromGroups(created, replace);
+            setStressWizardOpen(false);
+          }}
         />
       )}
     </div>

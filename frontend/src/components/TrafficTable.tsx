@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Copy,
   FileJson,
+  Flame,
   Layers3,
   Plus,
   Sparkles,
@@ -41,6 +42,7 @@ interface TrafficTableProps {
   onCloseEditor: () => void;
   onToggleEnable: (id: number) => void;
   onAdd: () => void;
+  onOpenStressWizard?: () => void;
   onApplyPreset: (preset: TrafficPreset, replace: boolean) => void;
   onDuplicate: (id?: number) => void;
   onRemove: (id: number) => void;
@@ -68,6 +70,7 @@ export default function TrafficTable({
   onCloseEditor,
   onToggleEnable,
   onAdd,
+  onOpenStressWizard,
   onApplyPreset,
   onDuplicate,
   onRemove,
@@ -150,6 +153,18 @@ export default function TrafficTable({
         </div>
 
         <div className="button-group">
+          {mode === 'STL' && onOpenStressWizard && (
+            <button
+              type="button"
+              className="button small"
+              disabled={frozen}
+              title="Generate minimal hardware-optimal STLVM streams for 10G-400G LB jamming"
+              onClick={onOpenStressWizard}
+            >
+              <Flame size={13} aria-hidden="true" />
+              <span>LB Stress Wizard</span>
+            </button>
+          )}
           <div className="preset-dropdown" ref={presetRef}>
             <button
               type="button"
@@ -422,13 +437,24 @@ export default function TrafficTable({
                         disabled={frozen}
                         aria-pressed={entry.latency}
                         title={
-                          entry.latency
-                            ? 'PG latency & sequence-drop tracking ON (click to disable)'
-                            : 'PG latency & sequence-drop tracking OFF (click to enable)'
+                          entry.flow_stats === 'off'
+                            ? 'PG flow stats OFF (port counters only; click to enable PG latency)'
+                            : entry.latency
+                              ? 'PG latency & sequence-drop tracking ON (click to disable)'
+                              : 'PG latency & sequence-drop tracking OFF (click to enable)'
                         }
-                        onClick={() => onUpdateStream(entry.id, { latency: !entry.latency })}
+                        onClick={() =>
+                          onUpdateStream(entry.id, {
+                            latency: !entry.latency,
+                            flow_stats: !entry.latency ? 'latency' : 'basic',
+                          })
+                        }
                       >
-                        {entry.latency ? 'LAT' : 'LAT OFF'}
+                        {entry.flow_stats === 'off'
+                          ? 'STATS OFF'
+                          : entry.latency
+                            ? 'LAT'
+                            : 'LAT OFF'}
                       </button>
                     )}
                   </td>
@@ -439,6 +465,24 @@ export default function TrafficTable({
                       {isIcmp ? ` (T${entry.icmp_type}/C${entry.icmp_code})` : `:${entry.dst_port}`}
                     </span>
                     {entry.flows > 1 && <span className="flows-chip">×{entry.flows} src</span>}
+                    {mode === 'STL' && entry.dst_flows > 1 && (
+                      <span className="flows-chip">×{entry.dst_flows} VIP</span>
+                    )}
+                    {mode === 'STL' && !isIcmp && entry.src_port_count > 1 && (
+                      <span className="flows-chip">×{entry.src_port_count} sport</span>
+                    )}
+                    {mode === 'STL' && !isIcmp && entry.dst_port_count > 1 && (
+                      <span className="flows-chip">×{entry.dst_port_count} dport</span>
+                    )}
+                    {mode === 'STL' &&
+                      (entry.flows > 1 ||
+                        entry.dst_flows > 1 ||
+                        entry.src_port_count > 1 ||
+                        entry.dst_port_count > 1) &&
+                      entry.vm_op === 'random' && <span className="encap-pill">RAND</span>}
+                    {mode === 'STL' && entry.vm_cache_size > 0 && (
+                      <span className="encap-pill">CACHE {entry.vm_cache_size}</span>
+                    )}
                     {mode === 'STL' &&
                       (entry.vxlan_enabled ||
                         entry.dscp > 0 ||
@@ -500,7 +544,11 @@ export default function TrafficTable({
                   </td>
 
                   <td className="mono">
-                    {mode === 'STL' ? entry.pg_id : `stream-${entry.id}`}
+                    {mode === 'STL'
+                      ? entry.flow_stats === 'off'
+                        ? '—'
+                        : entry.pg_id
+                      : `stream-${entry.id}`}
                   </td>
 
                   <td className="col-actions">

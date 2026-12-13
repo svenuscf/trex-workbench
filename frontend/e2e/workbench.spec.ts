@@ -489,6 +489,34 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await expect(bgpPanel).not.toContainText('BGP ACTIVE');
   });
 
+  test('LB Stress Wizard & Multi-Field STLVM (VIP sweep, src_port entropy, flow_stats off)', async ({
+    page,
+  }) => {
+    await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
+
+    await page.getByRole('button', { name: /LB Stress Wizard/i }).click();
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText('LB Stress / 400G Jammer Wizard');
+
+    // Pick 10G, IMIX Enterprise, 100 VIPs, disable PG stats on bulk, keep latency probe
+    await dialog.getByRole('button', { name: '10G', exact: true }).click();
+    await dialog.getByLabel('Wizard frame profile').selectOption('imix');
+    await dialog.getByRole('button', { name: '100', exact: true }).click();
+    await dialog.getByLabel(/Disable PG flow-stats on bulk streams/i).check();
+    await dialog.getByRole('button', { name: /Generate 4 stress streams/i }).click();
+
+    // 3 IMIX bulk streams (STATS OFF, 100 VIPs, 16384 sport, RAND) + 1 EF latency probe
+    await expect(page.locator('tbody tr.traffic-row')).toHaveCount(4);
+    await expect(page.locator('.traffic-table')).toContainText('STATS OFF');
+    await expect(page.locator('.traffic-table')).toContainText('×100 VIP');
+    await expect(page.locator('.traffic-table')).toContainText('×16384 sport');
+    await expect(page.locator('.traffic-table')).toContainText('RAND');
+
+    // Compile all 4 streams cleanly
+    await page.locator('.traffic-panel').getByRole('button', { name: /Compile 4 streams/i }).click();
+    await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
+  });
+
   test('narrow viewport renders without horizontal page overflow', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/');

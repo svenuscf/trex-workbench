@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { AlertCircle, ChevronUp, Layers3, Shield, SlidersHorizontal, Zap } from 'lucide-react';
 import type {
+  FlowStatsMode,
   IpVersion,
   L4Protocol,
   Limits,
@@ -10,10 +11,12 @@ import type {
   Stream,
   TxMode,
   ValidationIssue,
+  VmOp,
 } from '../types';
 import {
   calculatePayloadBytes,
   compact,
+  computeFlowSpace,
   estimateAstfL1Mbps,
   estimateAstfL7Mbps,
   estimateBurstDurationSec,
@@ -576,7 +579,7 @@ export default function StreamEditor({
                   <input
                     type="number"
                     min={1}
-                    max={stream.protocol === 'ICMPv6' ? 1 : 4096}
+                    max={stream.protocol === 'ICMPv6' ? 1 : 65536}
                     className={`mono ${fieldError('flows') ? 'invalid' : ''}`}
                     value={stream.flows}
                     disabled={frozen || stream.protocol === 'ICMPv6'}
@@ -588,10 +591,103 @@ export default function StreamEditor({
                     <small>
                       {stream.protocol === 'ICMPv6'
                         ? 'Single flow for ICMPv6'
-                        : 'Sequential VM source IP variation'}
+                        : '1-65,536 client IPs (STLVM)'}
                     </small>
                   )}
                 </label>
+              </div>
+            )}
+
+            {mode === 'STL' && (
+              <div className="vxlan-box">
+                <div className="vxlan-box-head">
+                  <strong>Field Engine (STLVM) Multi-Flow Multiplier</strong>
+                  <span className="mono-dim">
+                    5-tuple space:{' '}
+                    <strong>{compact(computeFlowSpace(stream))}</strong>{' '}
+                    {computeFlowSpace(stream) === 1 ? 'flow' : 'flows'}
+                    {stream.vm_cache_size > 0 ? ` · cache ${stream.vm_cache_size}` : ''}
+                  </span>
+                </div>
+                <div className="fields four">
+                  <label className="field">
+                    <span>Dst / VIP flows (1-4,096)</span>
+                    <input
+                      aria-label="Destination / VIP flows"
+                      type="number"
+                      min={1}
+                      max={stream.protocol === 'ICMPv6' ? 1 : 4096}
+                      className={`mono ${fieldError('dst_flows') ? 'invalid' : ''}`}
+                      value={stream.dst_flows}
+                      disabled={frozen || stream.protocol === 'ICMPv6'}
+                      onChange={(e) => onUpdate({ dst_flows: Number(e.target.value) })}
+                    />
+                    {fieldError('dst_flows') && (
+                      <small className="field-error">{fieldError('dst_flows')}</small>
+                    )}
+                  </label>
+
+                  <label className="field">
+                    <span>Src port sweep (1-64,512)</span>
+                    <input
+                      aria-label="Source port sweep"
+                      type="number"
+                      min={1}
+                      max={64512}
+                      className={`mono ${fieldError('src_port_count') ? 'invalid' : ''}`}
+                      value={stream.src_port_count}
+                      disabled={frozen || isIcmp}
+                      onChange={(e) => onUpdate({ src_port_count: Number(e.target.value) })}
+                    />
+                    {fieldError('src_port_count') && (
+                      <small className="field-error">{fieldError('src_port_count')}</small>
+                    )}
+                  </label>
+
+                  <label className="field">
+                    <span>Dst port sweep (1-64,512)</span>
+                    <input
+                      aria-label="Destination port sweep"
+                      type="number"
+                      min={1}
+                      max={64512}
+                      className={`mono ${fieldError('dst_port_count') ? 'invalid' : ''}`}
+                      value={stream.dst_port_count}
+                      disabled={frozen || isIcmp}
+                      onChange={(e) => onUpdate({ dst_port_count: Number(e.target.value) })}
+                    />
+                    {fieldError('dst_port_count') && (
+                      <small className="field-error">{fieldError('dst_port_count')}</small>
+                    )}
+                  </label>
+
+                  <label className="field">
+                    <span>VM mode &amp; pre-cache</span>
+                    <div className="ep-rate-inline">
+                      <select
+                        aria-label="VM sweep mode"
+                        value={stream.vm_op}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vm_op: e.target.value as VmOp })}
+                      >
+                        <option value="inc">Sequential</option>
+                        <option value="random">Random</option>
+                      </select>
+                      <input
+                        aria-label="VM cache size"
+                        type="number"
+                        min={0}
+                        max={65535}
+                        placeholder="0"
+                        title="STLScVmRaw cache_size (0 = off; 255-4096 for high-Mpps pre-caching)"
+                        className="mono"
+                        value={stream.vm_cache_size}
+                        disabled={frozen}
+                        onChange={(e) => onUpdate({ vm_cache_size: Number(e.target.value) })}
+                      />
+                    </div>
+                  </label>
+                </div>
               </div>
             )}
           </div>
@@ -1182,21 +1278,39 @@ export default function StreamEditor({
               </div>
 
               <div className="field">
-                <span>Latency &amp; jitter statistics</span>
-                <label className="check-line">
-                  <input
-                    type="checkbox"
-                    checked={stream.latency}
-                    disabled={frozen || stream.protocol === 'TCP'}
-                    onChange={(e) => onUpdate({ latency: e.target.checked })}
-                  />
-                  <span>Enable PG latency measurement</span>
-                  <small>
-                    {stream.protocol === 'TCP'
-                      ? 'UDP / ICMP only'
-                      : `PG ${stream.pg_id}`}
-                  </small>
-                </label>
+                <span>PG flow stats &amp; latency</span>
+                <div className="segmented full-seg" role="group" aria-label="PG flow stats mode">
+                  {(
+                    [
+                      { key: 'off', label: 'Off (max 400G)' },
+                      { key: 'basic', label: 'Basic PG' },
+                      { key: 'latency', label: 'Latency + Hist' },
+                    ] as Array<{ key: FlowStatsMode; label: string }>
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      className={stream.flow_stats === opt.key ? 'active' : ''}
+                      aria-pressed={stream.flow_stats === opt.key}
+                      disabled={frozen || (opt.key === 'latency' && stream.protocol === 'TCP')}
+                      onClick={() =>
+                        onUpdate({
+                          flow_stats: opt.key,
+                          latency: opt.key === 'latency',
+                        })
+                      }
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <small>
+                  {stream.flow_stats === 'off'
+                    ? 'Zero NIC FDIR overhead — measured via port L1 counters'
+                    : stream.flow_stats === 'latency'
+                      ? `PG ${stream.pg_id} · µs histogram + sequence drops`
+                      : `PG ${stream.pg_id} · per-stream Tx/Rx counters`}
+                </small>
               </div>
             </div>
           </div>

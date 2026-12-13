@@ -55,7 +55,18 @@ SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
 PYBIRD_PORT = int(os.getenv("TREX_PYBIRD_PORT", "4509"))
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
 
-LAB_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "20.0.0.0/24"))
+LAB_NETS = tuple(
+    ipaddress.ip_network(n)
+    for n in (
+        "10.0.0.0/8",
+        "172.16.0.0/12",
+        "20.0.0.0/24",
+        "198.18.0.0/15",   # RFC 2544 benchmarking interconnect
+        "192.0.2.0/24",    # RFC 5737 TEST-NET-1
+        "198.51.100.0/24", # RFC 5737 TEST-NET-2
+        "203.0.113.0/24",  # RFC 5737 TEST-NET-3
+    )
+)
 MCAST_NET_V4 = ipaddress.ip_network("239.0.0.0/8")
 LAB_NETS_V6 = tuple(ipaddress.ip_network(n) for n in ("fd00::/8", "2001:db8::/32"))
 MCAST_NET_V6 = ipaddress.ip_network("ff05::/16")
@@ -144,7 +155,13 @@ class PacketFields(BaseModel):
     vxlan_ttl: int = Field(default=64, ge=1, le=255)
     vxlan_inner_src_mac: str | None = None
     vxlan_inner_dst_mac: str | None = None
-    flows: int = Field(default=1, ge=1, le=4096)
+    flows: int = Field(default=1, ge=1, le=65536)
+    dst_flows: int = Field(default=1, ge=1, le=4096)
+    src_port_count: int = Field(default=1, ge=1, le=64512)
+    dst_port_count: int = Field(default=1, ge=1, le=64512)
+    vm_op: Literal["inc", "random"] = "inc"
+    vm_cache_size: int = Field(default=0, ge=0, le=65535)
+    flow_stats: Literal["off", "basic", "latency"] | None = None
     rate: float = Field(default=1000, gt=0, allow_inf_nan=False)
     unit: Literal["pps", "mbps", "percent"] = "pps"
     tx_mode: Literal["continuous", "single_burst", "multi_burst"] = "continuous"
@@ -173,6 +190,11 @@ class PacketFields(BaseModel):
         if src.version != self.ip_version or dst.version != self.ip_version:
             raise ValueError(f"Source and destination addresses must both be IPv{self.ip_version}")
 
+        if self.flow_stats is None:
+            self.flow_stats = "latency" if self.latency else "basic"
+        else:
+            self.latency = self.flow_stats == "latency"
+
         mgmt = ipaddress.ip_network("192.168.0.0/16")
         if self.ip_version == 4:
             if self.protocol == "ICMPv6":
@@ -180,14 +202,19 @@ class PacketFields(BaseModel):
             if src in mgmt or dst in mgmt:
                 raise ValueError("Home management networks cannot be traffic-profile endpoints")
             if not any(src in n for n in LAB_NETS):
-                raise ValueError("Use lab addresses in 10/8, 172.16/12 or the existing isolated 20.0.0/24 test network")
+                raise ValueError("Use lab addresses in 10/8, 172.16/12, 20.0.0/24, 198.18/15 (RFC 2544), or RFC 5737 test-nets")
             dst_allowed = any(dst in n for n in LAB_NETS) or (self.protocol == "UDP" and dst in MCAST_NET_V4)
             if not dst_allowed:
-                raise ValueError("Use lab addresses in 10/8, 172.16/12, 20.0.0/24, or 239/8 multicast for UDP")
+                raise ValueError("Use lab addresses in 10/8, 172.16/12, 20.0.0/24, 198.18/15, RFC 5737, or 239/8 multicast for UDP")
             base = int(src)
             last = ipaddress.IPv4Address(base + self.flows - 1)
             if not any(src in n and last in n for n in LAB_NETS):
                 raise ValueError("Source flow range leaves the private lab network")
+            if self.dst_flows > 1:
+                dbase = int(dst)
+                dlast = ipaddress.IPv4Address(dbase + self.dst_flows - 1)
+                if dlast in mgmt or not any(dst in n and dlast in n for n in LAB_NETS):
+                    raise ValueError("Destination / VIP flow range leaves the allowed lab network")
         else:
             if self.protocol == "ICMP":
                 raise ValueError("Use ICMPv6 for IPv6 streams")
@@ -196,15 +223,29 @@ class PacketFields(BaseModel):
             dst_allowed = any(dst in n for n in LAB_NETS_V6) or (self.protocol == "UDP" and dst in MCAST_NET_V6)
             if not dst_allowed:
                 raise ValueError("Use IPv6 lab addresses in fd00::/8, 2001:db8::/32, or ff05::/16 multicast for UDP")
-            if self.flows > 1:
+            if self.flows > 1 or self.dst_flows > 1:
                 if self.protocol == "ICMPv6":
-                    raise ValueError("ICMPv6 streams currently support 1 source flow (hardware checksum limit)")
+                    raise ValueError("ICMPv6 streams currently support 1 source/destination flow (hardware checksum limit)")
+            if self.flows > 1:
                 low32 = int(src) & 0xffffffff
                 if low32 + self.flows - 1 > 0xffffffff:
                     raise ValueError("IPv6 source flow range overflows the lower 32 bits")
                 last_v6 = ipaddress.IPv6Address(int(src) + self.flows - 1)
                 if not any(src in n and last_v6 in n for n in LAB_NETS_V6):
                     raise ValueError("IPv6 source flow range leaves the lab prefix")
+            if self.dst_flows > 1:
+                dlow32 = int(dst) & 0xffffffff
+                if dlow32 + self.dst_flows - 1 > 0xffffffff:
+                    raise ValueError("IPv6 destination flow range overflows the lower 32 bits")
+                dlast_v6 = ipaddress.IPv6Address(int(dst) + self.dst_flows - 1)
+                if not any(dst in n and dlast_v6 in n for n in LAB_NETS_V6):
+                    raise ValueError("IPv6 destination flow range leaves the lab prefix")
+
+        if self.protocol in ("UDP", "TCP"):
+            if self.src_port_count > 1 and self.src_port + self.src_port_count - 1 > 65535:
+                raise ValueError("Source port sweep range exceeds 65535")
+            if self.dst_port_count > 1 and self.dst_port + self.dst_port_count - 1 > 65535:
+                raise ValueError("Destination port sweep range exceeds 65535")
 
         if self.vxlan_enabled:
             if not self.vxlan_src_ip or not self.vxlan_dst_ip:
@@ -894,7 +935,10 @@ class Bench:
             limits = rate_limits()
             speeds = {p["id"]: (p.get("speed") or 10) for p in self.ports()}
             for port in targets:
-                port_speed_gbps = float(speeds.get(port, 10) or 10)
+                raw_speed = float(speeds.get(port, 10) or 10)
+                # TRex clamps get_link_speed() to 200G on 400G CX-7 NICs (trex-core#1185);
+                # honor explicit TREX_GUI_MAX_MBPS > 10G when validating mbps/pps rates.
+                port_speed_gbps = max(raw_speed, limits["mbps"] / 1000.0) if limits["mbps"] > 10000 else raw_speed
                 port_entries = [e for e in entries if e.port == port]
                 combined_pct = 0.0
                 for e in port_entries:
@@ -916,7 +960,8 @@ class Bench:
         if any(not links.get(i) for i in targets):
             raise HTTPException(409, "A selected port has no link")
         mapping = [{"id": e.id, "name": e.name, "port": e.port if self.mode == "STL" else None,
-                    "pg_id": e.pg_id if self.mode == "STL" else None,
+                    "pg_id": e.pg_id if (self.mode == "STL" and e.flow_stats != "off") else None,
+                    "flow_stats": e.flow_stats if self.mode == "STL" else "basic",
                     "tg_name": f"stream-{e.id}" if self.mode == "ASTF" else None,
                     "stream_id": None, "latency": e.latency if self.mode == "STL" else False}
                    for e in entries]
@@ -932,7 +977,7 @@ class Bench:
                 foreign_pgids = set().union(*(ids for p, ids in definitions.items() if p not in replacing))
                 active = self.client.get_active_pgids()
                 other_pgids = set(active.get("flow_stats", [])) | set(active.get("latency", []))
-                requested = {e.pg_id for e in entries}
+                requested = {e.pg_id for e in entries if e.flow_stats != "off"}
                 if ((requested & other_pgids) - old_pgids) or (requested & foreign_pgids):
                     raise HTTPException(409, "A requested PG ID is already in use by another stream")
                 if set(self.client.get_active_ports()) & (set(targets) | previous):
@@ -1434,9 +1479,27 @@ class Bench:
                        "session_drops": global_drops}
             port_stats = [port_counter(port, raw) for port in ports]
             if self.mode == "STL":
-                pgids = [row["pg_id"] for row in self.stream_map]
+                pgids = [row["pg_id"] for row in self.stream_map if row.get("pg_id") is not None]
                 pg = self.client.get_pgid_stats(pgids) if pgids else {}
-                stream_stats = [stl_counter(row, pg) for row in self.stream_map]
+                stream_stats = [
+                    (
+                        row
+                        | {
+                            "available": False,
+                            "tx_pps": None, "rx_pps": None, "tx_bps": None, "rx_bps": None,
+                            "tx_packets": None, "rx_packets": None, "drop_packets": None,
+                            "loss_pct": None, "drop_rate_pps": None, "seq_dropped": None,
+                            "latency_us": None, "jitter_us": None, "latency_min_us": None,
+                            "latency_max_us": None, "latency_last_max_us": None,
+                            "latency_p50_us": None, "latency_p95_us": None, "latency_p99_us": None,
+                            "latency_p999_us": None, "latency_samples": 0, "latency_histogram": [],
+                            "latency_errors": {}, "raw": {"flow_stats": "off"},
+                        }
+                    )
+                    if row.get("pg_id") is None
+                    else stl_counter(row, pg)
+                    for row in self.stream_map
+                ]
                 measured = [row["latency_us"] for row in stream_stats if row["latency_us"] is not None]
                 metrics["latency_us"] = sum(measured) / len(measured) if measured else None
                 raw["workbench_pg_stats"] = pg

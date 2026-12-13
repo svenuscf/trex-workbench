@@ -990,5 +990,40 @@ def test_bgp_demo_preview_apply_and_clear(client):
     assert cleared.status_code == 200 and cleared.json()['bgp']['active'] is False
 
 
+def test_multifield_stlvm_400g_cap_and_flow_stats_off(client, monkeypatch):
+    # Simulate a 400G CX-7 deployment where TRex clamps port speed to 200G (trex-core#1185)
+    monkeypatch.setenv('TREX_GUI_MAX_MBPS', '400000')
+    monkeypatch.setenv('TREX_GUI_MAX_PPS', '600000000')
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+    streams = [
+        # 350 Gbps bulk DSR stream using RFC 5737 VIP range, 65536 clients, 16384 src ports, random VM, cache=1024, flow_stats=off
+        {'id': 1, 'port': 0, 'pg_id': 9001, 'protocol': 'UDP',
+         'src_ip': '10.0.0.2', 'dst_ip': '203.0.113.10',
+         'flows': 65536, 'dst_flows': 100, 'src_port': 1024, 'src_port_count': 16384,
+         'dst_port': 80, 'dst_port_count': 4, 'vm_op': 'random', 'vm_cache_size': 1024,
+         'frame_size': 1500, 'rate': 350000, 'unit': 'mbps', 'flow_stats': 'off', 'latency': False},
+        # Parallel 5k pps EF latency probe stream (PG stats ON)
+        {'id': 2, 'port': 0, 'pg_id': 9002, 'protocol': 'UDP',
+         'src_ip': '10.0.0.2', 'dst_ip': '198.18.0.10', 'dst_flows': 10,
+         'dscp': 46, 'frame_size': 128, 'rate': 5000, 'unit': 'pps', 'flow_stats': 'latency'},
+    ]
+    res = client.post('/api/profile', json={'streams': streams})
+    assert res.status_code == 200
+    data = res.json()
+    assert data['stream_stats'][0]['pg_id'] is None and data['stream_stats'][0]['flow_stats'] == 'off'
+    assert data['stream_stats'][1]['pg_id'] == 9002 and data['stream_stats'][1]['latency'] is True
+
+    # Invalid sweeps must be rejected (422)
+    for bad in [
+        {'src_port': 60000, 'src_port_count': 10000},  # > 65535
+        {'dst_port': 65500, 'dst_port_count': 100},    # > 65535
+        {'dst_ip': '203.0.113.200', 'dst_flows': 100}, # leaves 203.0.113.0/24
+        {'ip_version': 4, 'protocol': 'TCP', 'flow_stats': 'latency'},
+    ]:
+        assert client.post('/api/profile', json=bad).status_code == 422
+
+
+
 
 

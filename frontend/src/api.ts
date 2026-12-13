@@ -31,6 +31,12 @@ export const DEFAULT_PACKET: Packet = {
   vxlan_inner_src_mac: null,
   vxlan_inner_dst_mac: null,
   flows: 1,
+  dst_flows: 1,
+  src_port_count: 1,
+  dst_port_count: 1,
+  vm_op: 'inc',
+  vm_cache_size: 0,
+  flow_stats: 'latency',
   rate: 1000,
   unit: 'pps',
   tx_mode: 'continuous',
@@ -122,7 +128,7 @@ export function formatEcnLabel(ecn: number): string {
 }
 
 export function normalizeStream(raw: Partial<Stream>, fallbackId = 1, fallbackPort = 0): Stream {
-  return {
+  const merged = {
     ...DEFAULT_PACKET,
     id: fallbackId,
     port: fallbackPort,
@@ -130,6 +136,23 @@ export function normalizeStream(raw: Partial<Stream>, fallbackId = 1, fallbackPo
     enabled: true,
     ...raw,
   };
+  const fs = raw.flow_stats ?? (merged.latency ? 'latency' : 'basic');
+  return {
+    ...merged,
+    flow_stats: fs,
+    latency: fs === 'latency',
+  };
+}
+
+export function computeFlowSpace(
+  stream: Pick<Stream, 'flows' | 'dst_flows' | 'src_port_count' | 'dst_port_count' | 'protocol'>,
+): number {
+  const src = Math.max(1, stream.flows || 1);
+  const dst = Math.max(1, stream.dst_flows || 1);
+  const l4 = stream.protocol === 'UDP' || stream.protocol === 'TCP';
+  const sp = l4 ? Math.max(1, stream.src_port_count || 1) : 1;
+  const dp = l4 ? Math.max(1, stream.dst_port_count || 1) : 1;
+  return src * dst * sp * dp;
 }
 
 export function seedStreams(mode: Mode): Stream[] {

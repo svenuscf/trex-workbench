@@ -18,6 +18,10 @@ const LAB_SUBNETS_V4: SubnetV4[] = [
   { label: '10.0.0.0/8', base: ipv4ToInt('10.0.0.0')!, mask: 0xff000000 >>> 0 },
   { label: '172.16.0.0/12', base: ipv4ToInt('172.16.0.0')!, mask: 0xfff00000 >>> 0 },
   { label: '20.0.0.0/24', base: ipv4ToInt('20.0.0.0')!, mask: 0xffffff00 >>> 0 },
+  { label: '198.18.0.0/15', base: ipv4ToInt('198.18.0.0')!, mask: 0xfffe0000 >>> 0 },
+  { label: '192.0.2.0/24', base: ipv4ToInt('192.0.2.0')!, mask: 0xffffff00 >>> 0 },
+  { label: '198.51.100.0/24', base: ipv4ToInt('198.51.100.0')!, mask: 0xffffff00 >>> 0 },
+  { label: '203.0.113.0/24', base: ipv4ToInt('203.0.113.0')!, mask: 0xffffff00 >>> 0 },
 ];
 
 const MGMT_SUBNET_V4: SubnetV4 = {
@@ -115,9 +119,11 @@ export function computePortBudgets(
 ): PortBudget[] {
   const speedMap = new Map(ports.map((p) => [p.id, p.speed || 10]));
   const map = new Map<number, { pctOfLine: number; unitRatio: number; streamCount: number }>();
+  const effectiveSpeed = (raw: number) =>
+    limits.mbps > 10000 ? Math.max(raw, limits.mbps / 1000) : raw;
   for (const stream of streams) {
     if (!stream.enabled) continue;
-    const speedGbps = speedMap.get(stream.port) ?? 10;
+    const speedGbps = effectiveSpeed(speedMap.get(stream.port) ?? 10);
     const rateVal = Number.isFinite(stream.rate) ? stream.rate : 0;
     const pct =
       stream.unit === 'percent'
@@ -135,7 +141,7 @@ export function computePortBudgets(
   return Array.from(map.entries())
     .sort((a, b) => a[0] - b[0])
     .map(([port, data]) => {
-      const speedGbps = speedMap.get(port) ?? 10;
+      const speedGbps = effectiveSpeed(speedMap.get(port) ?? 10);
       const pctCap = limits.percent || 100;
       return {
         port,
@@ -369,18 +375,20 @@ export function validateProfile(params: {
       }
     }
 
-    if (!Number.isInteger(s.pg_id) || s.pg_id < 1 || s.pg_id > 65535) {
-      issues.push({
-        id: `pg-range-${s.id}`,
-        streamId: s.id,
-        field: 'pg_id',
-        tab: 'headers',
-        message: `${prefix}: PG ID must be 1–65535.`,
-      });
-    } else {
-      const list = seenPg.get(s.pg_id) ?? [];
-      list.push(s.id);
-      seenPg.set(s.pg_id, list);
+    if (s.flow_stats !== 'off') {
+      if (!Number.isInteger(s.pg_id) || s.pg_id < 1 || s.pg_id > 65535) {
+        issues.push({
+          id: `pg-range-${s.id}`,
+          streamId: s.id,
+          field: 'pg_id',
+          tab: 'headers',
+          message: `${prefix}: PG ID must be 1-65535.`,
+        });
+      } else {
+        const list = seenPg.get(s.pg_id) ?? [];
+        list.push(s.id);
+        seenPg.set(s.pg_id, list);
+      }
     }
 
     if (s.protocol === 'UDP' || s.protocol === 'TCP') {
@@ -390,8 +398,54 @@ export function validateProfile(params: {
           streamId: s.id,
           field: 'dst_port',
           tab: 'headers',
-          message: `${prefix}: Destination port must be 1–65535.`,
+          message: `${prefix}: Destination port must be 1-65535.`,
         });
+      }
+      const spc = s.src_port_count ?? 1;
+      const dpc = s.dst_port_count ?? 1;
+      if (!Number.isInteger(spc) || spc < 1 || s.src_port + spc - 1 > 65535) {
+        issues.push({
+          id: `sport-count-${s.id}`,
+          streamId: s.id,
+          field: 'src_port_count',
+          tab: 'headers',
+          message: `${prefix}: Source port sweep (${s.src_port} + ${spc - 1}) exceeds 65535.`,
+        });
+      }
+      if (!Number.isInteger(dpc) || dpc < 1 || s.dst_port + dpc - 1 > 65535) {
+        issues.push({
+          id: `dport-count-${s.id}`,
+          streamId: s.id,
+          field: 'dst_port_count',
+          tab: 'headers',
+          message: `${prefix}: Destination port sweep (${s.dst_port} + ${dpc - 1}) exceeds 65535.`,
+        });
+      }
+    }
+
+    const df = s.dst_flows ?? 1;
+    if (!Number.isInteger(df) || df < 1 || df > 4096) {
+      issues.push({
+        id: `dst-flows-${s.id}`,
+        streamId: s.id,
+        field: 'dst_flows',
+        tab: 'headers',
+        message: `${prefix}: Destination / VIP flow count must be 1-4096.`,
+      });
+    } else if (df > 1 && s.ip_version === 4) {
+      const dstInt = ipv4ToInt(s.dst_ip);
+      if (dstInt !== null) {
+        const net = LAB_SUBNETS_V4.find((n) => inSubnetV4(dstInt, n));
+        const dend = (dstInt + df - 1) >>> 0;
+        if (!net || dend < dstInt || !inSubnetV4(dend, net)) {
+          issues.push({
+            id: `dst-flows-range-${s.id}`,
+            streamId: s.id,
+            field: 'dst_flows',
+            tab: 'headers',
+            message: `${prefix}: ${df} destination VIPs starting at ${s.dst_ip} leave ${net?.label ?? 'allowed lab subnets'}.`,
+          });
+        }
       }
     } else {
       if (!Number.isInteger(s.icmp_type) || s.icmp_type < 0 || s.icmp_type > 255) {

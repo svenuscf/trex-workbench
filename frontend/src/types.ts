@@ -5,6 +5,8 @@ export type RateUnit = 'pps' | 'mbps' | 'percent';
 export type IpVersion = 4 | 6;
 export type L4Protocol = 'UDP' | 'TCP' | 'ICMP' | 'ICMPv6';
 export type TxMode = 'continuous' | 'single_burst' | 'multi_burst';
+export type VmOp = 'inc' | 'random';
+export type FlowStatsMode = 'off' | 'basic' | 'latency';
 export type Theme = 'dark' | 'light';
 
 export interface Port {
@@ -52,6 +54,12 @@ export interface Packet {
   vxlan_inner_src_mac: string | null;
   vxlan_inner_dst_mac: string | null;
   flows: number;
+  dst_flows: number;
+  src_port_count: number;
+  dst_port_count: number;
+  vm_op: VmOp;
+  vm_cache_size: number;
+  flow_stats: FlowStatsMode;
   rate: number;
   unit: RateUnit;
   tx_mode: TxMode;
@@ -239,6 +247,7 @@ export interface Counter {
   state?: string;
   link?: boolean;
   latency?: boolean;
+  flow_stats?: FlowStatsMode;
   available?: boolean;
   tx_pps?: number | null;
   rx_pps?: number | null;

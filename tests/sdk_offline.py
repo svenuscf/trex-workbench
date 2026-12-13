@@ -52,9 +52,12 @@ if __name__ == '__main__':
                    dscp=46, ecn=2, ttl=32, src_mac='02:aa:bb:cc:dd:01', dst_mac='02:aa:bb:cc:dd:02', frame_size=128),
         api.Stream(id=8, port=1, pg_id=1008, protocol='UDP', src_ip='10.10.0.2', dst_ip='10.20.0.2', flows=8,
                    dscp=26, ecn=2, ttl=64, vxlan_enabled=True, vxlan_vni=10100,
-                   vxlan_src_ip='20.0.0.2', vxlan_dst_ip='10.0.0.2', vxlan_dscp=26, vxlan_ecn=2, frame_size=192)]))
-    assert len(bench.stream_map) == 8
-    print('STL mixed-rate, ICMP, IPv6, Single/Multi-Burst, QinQ, QoS/ECN, MAC, VXLAN + PG IDs: passed')
+                   vxlan_src_ip='20.0.0.2', vxlan_dst_ip='10.0.0.2', vxlan_dscp=26, vxlan_ecn=2, frame_size=192),
+        api.Stream(id=9, port=0, pg_id=1009, protocol='UDP', src_ip='10.0.0.2', dst_ip='203.0.113.10',
+                   flows=4096, dst_flows=100, src_port=1024, src_port_count=16384, dst_port=80, dst_port_count=4,
+                   vm_op='random', vm_cache_size=1024, flow_stats='off', latency=False, frame_size=1500, rate=1000, unit='mbps')]))
+    assert len(bench.stream_map) == 9
+    print('STL mixed-rate, ICMP, IPv6, Burst, QinQ, QoS/ECN, MAC, VXLAN, Multi-Field VM + Stats Off: passed')
     bench.mode = 'ASTF'
     bench.apply(api.Profile(protocol='TCP', latency=False, streams=[
         api.Stream(id=1, port=0, pg_id=1001, protocol='TCP', latency=False, dst_port=80, flows=256),
