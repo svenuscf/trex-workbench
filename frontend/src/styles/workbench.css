@@ -168,16 +168,29 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   display: flex; align-items: center; justify-content: space-between; gap: 16px;
   box-shadow: var(--shadow-sm);
 }
-.kpi-row { display: grid; grid-template-columns: repeat(5, minmax(110px, 1fr)); gap: 0; flex: 1; max-width: 900px; }
+.kpi-row {
+  display: grid;
+  grid-template-columns: minmax(108px, 1fr) minmax(108px, 1fr) minmax(185px, 1.75fr) minmax(118px, 1.1fr) minmax(92px, 0.85fr);
+  gap: 0; flex: 1; min-width: 0; max-width: 1040px;
+}
 .kpi-cell {
-  display: flex; flex-direction: column; gap: 1px;
+  display: flex; flex-direction: column; gap: 1px; min-width: 0;
   padding: 2px 14px; border-right: 1px solid var(--line);
 }
 .kpi-cell:first-child { padding-left: 0; }
 .kpi-cell:last-child { border-right: 0; }
-.kpi-label { display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--subtle); font-weight: 500; }
-.kpi-value { font-size: 17px; font-weight: 700; color: var(--text); letter-spacing: -0.4px; line-height: 1.25; }
-.kpi-sub { font-size: 10.5px; color: var(--muted); }
+.kpi-label {
+  display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--subtle); font-weight: 500;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.kpi-value {
+  font-size: 17px; font-weight: 700; color: var(--text); letter-spacing: -0.4px; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
+.kpi-sub {
+  font-size: 10.5px; color: var(--muted); line-height: 1.35; min-height: 14px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums;
+}
 
 .series-swatch { width: 7px; height: 7px; border-radius: 2px; display: inline-block; }
 .series-swatch.tx { background: var(--tx); }
@@ -1132,7 +1145,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, summary:focus-v
   .topbar-right .select-compact { flex: 1; min-width: 0; }
   .status-strip { padding: 8px 12px; position: static; }
   .workspace-body { padding: 12px; }
-  .kpi-row { grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-cell { padding: 6px 8px; border-right: 0; background: var(--raised); border-radius: 4px; border: 1px solid var(--line); }
   .kpi-cell:first-child { padding-left: 8px; }
   .fields.two, .fields.three, .fields.four, .counter-grid, .checklist, .wizard-checks, .wizard-goals { grid-template-columns: 1fr; }

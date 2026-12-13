@@ -112,6 +112,10 @@ export default function StatusStrip({
           ? 'Step 3 · Compile'
           : 'Ready to start';
 
+  const dropsSub = drops.hasPkts
+    ? `${compact(drops.dropPkts)} pkts${drops.hasRate ? ` · ${formatNumber(drops.dropPps, 1, 1)} pps` : ''}${drops.hasSeq ? ` · Seq ${compact(drops.seqDropped)}` : ''}`
+    : 'No PG counters';
+
   return (
     <section className="status-strip" aria-label="Live telemetry and run controls">
       <div className="kpi-row">
@@ -143,10 +147,8 @@ export default function StatusStrip({
               <strong className={`kpi-value mono ${dropSeverity}`}>
                 {drops.hasPkts ? formatLossPct(drops.lossPct) : '—'}
               </strong>
-              <small className="kpi-sub mono">
-                {drops.hasPkts
-                  ? `${compact(drops.dropPkts)} pkts${drops.hasRate ? ` · ${formatNumber(drops.dropPps, 1, 1)} pps` : ''}${drops.hasSeq ? ` · Seq ${drops.seqDropped}` : ''}`
-                  : 'No PG counters'}
+              <small className="kpi-sub mono" title={dropsSub}>
+                {dropsSub}
               </small>
             </div>
 
