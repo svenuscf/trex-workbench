@@ -51,7 +51,7 @@ const GOAL_CARDS: GoalCard[] = [
     id: 'lb_400g_dsr',
     title: '400G Cilium / XDPilot DSR LB',
     badge: '350G · Stats Off',
-    summary: '350 Gbps unidir DSR · 64k clients x 100 VIPs (203.0.113.10) + 5k probe',
+    summary: '350 Gbps unidir DSR · 64k clients x 100 VIPs (203.0.113.10) + 1k probe',
   },
   {
     id: 'mpps_64b',
@@ -233,7 +233,7 @@ export default function StressWizardModal({
       dirs.push({ port: revPort, tag: `P${revPort}`, src: vipStartIp, dst: clientStartIp });
     }
 
-    const probeMbps = addLatencyProbe ? (5000 * (128 + 20) * 8) / 1e6 : 0;
+    const probeMbps = addLatencyProbe ? (1000 * (128 + 20) * 8) / 1e6 : 0;
     const bulkTargetMbps = Math.max(1, targetMbpsPerPort - probeMbps);
     const bulkFs = disableBulkStats ? 'off' : 'basic';
     const created: Stream[] = [];
@@ -330,7 +330,7 @@ export default function StressWizardModal({
               id: nextId++,
               pg_id: nextPg++,
               port: d.port,
-              name: `Latency Probe ${d.tag} (EF 5k pps)`,
+              name: `Latency Probe ${d.tag} (EF 1k pps)`,
               protocol: 'UDP',
               src_ip: d.src,
               dst_ip: d.dst,
@@ -341,7 +341,7 @@ export default function StressWizardModal({
               src_port_count: 1,
               dst_port_count: 1,
               frame_size: 128,
-              rate: 5000,
+              rate: 1000,
               unit: 'pps',
               dscp: 46,
               ecn: 0,
@@ -723,7 +723,7 @@ export default function StressWizardModal({
                       checked={addLatencyProbe}
                       onChange={(e) => setAddLatencyProbe(e.target.checked)}
                     />
-                    <span>Add parallel 5,000 pps EF latency probe (histogram)</span>
+                    <span>Add parallel 1,000 pps EF latency probe (128 B · low RX CPU)</span>
                   </label>
                   <label className="check-inline">
                     <input

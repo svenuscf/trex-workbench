@@ -1308,7 +1308,7 @@ export default function StreamEditor({
                   {stream.flow_stats === 'off'
                     ? 'Zero NIC FDIR overhead — measured via port L1 counters'
                     : stream.flow_stats === 'latency'
-                      ? `PG ${stream.pg_id} · µs histogram + sequence drops`
+                      ? `PG ${stream.pg_id} · µs histogram + seq drops (keep ≤1,000 pps, ≥128 B)`
                       : `PG ${stream.pg_id} · per-stream Tx/Rx counters`}
                 </small>
               </div>

@@ -1003,10 +1003,10 @@ def test_multifield_stlvm_400g_cap_and_flow_stats_off(client, monkeypatch):
          'flows': 65536, 'dst_flows': 100, 'src_port': 1024, 'src_port_count': 16384,
          'dst_port': 80, 'dst_port_count': 4, 'vm_op': 'random', 'vm_cache_size': 1024,
          'frame_size': 1500, 'rate': 350000, 'unit': 'mbps', 'flow_stats': 'off', 'latency': False},
-        # Parallel 5k pps EF latency probe stream (PG stats ON)
+        # Parallel 1k pps EF latency probe stream (128 B, PG stats ON)
         {'id': 2, 'port': 0, 'pg_id': 9002, 'protocol': 'UDP',
          'src_ip': '10.0.0.2', 'dst_ip': '198.18.0.10', 'dst_flows': 10,
-         'dscp': 46, 'frame_size': 128, 'rate': 5000, 'unit': 'pps', 'flow_stats': 'latency'},
+         'dscp': 46, 'frame_size': 128, 'rate': 1000, 'unit': 'pps', 'flow_stats': 'latency'},
     ]
     res = client.post('/api/profile', json={'streams': streams})
     assert res.status_code == 200
