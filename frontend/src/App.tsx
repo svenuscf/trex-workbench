@@ -416,15 +416,21 @@ export default function App() {
     setDraft((prev) => ({ ...prev, endpoint_groups }));
   }
 
-  function handleGenerateFromGroups(created: Stream[], replace: boolean) {
+  async function handleGenerateFromGroups(created: Stream[], replace: boolean, compileNow = false) {
     if (created.length === 0) return;
-    setDraft((prev) => ({
-      ...prev,
-      streams: replace ? created : [...prev.streams, ...created].slice(0, 64),
-    }));
+    const nextStreams = replace ? created : [...draft.streams, ...created].slice(0, 64);
+    const nextDraft: ProfileDraft = { ...draft, streams: nextStreams };
+    setDraft(nextDraft);
     setActiveId(created[0].id);
     setEditorOpen(true);
-    markDraft();
+    setSection('workspace');
+    if (compileNow && writeable && owned) {
+      const payload = profileToPayload(mode, nextDraft, selected);
+      const result = await act('profile', payload, 'apply');
+      setDirty(!result);
+    } else {
+      markDraft();
+    }
   }
 
   function handleSendTrafficToBgpPool(pool: BgpRoutePool, peer?: BgpPeer) {
@@ -502,6 +508,7 @@ export default function App() {
     setDraft((prev) => ({ ...prev, streams: [...prev.streams, created].slice(0, 64) }));
     setActiveId(id);
     setEditorOpen(true);
+    setSection('workspace');
     markDraft();
   }
 
@@ -737,7 +744,7 @@ export default function App() {
             );
           })()}
 
-          {(section === 'workspace' || section === 'system') && (
+          {(section === 'workspace' || section === 'control' || section === 'system') && (
             <PortGrid
               mode={mode}
               connected={state.connected}
@@ -758,31 +765,31 @@ export default function App() {
             />
           )}
 
-          {(section === 'workspace' || section === 'system') && mode === 'STL' && (
-            <Protocols
-              disabled={!writeable || Boolean(busy) || initializing || !owned}
-              live={state.driver === 'live'}
-              running={state.running}
-              selectedPorts={selected}
-              memberships={state.memberships ?? []}
-              arpSchedules={state.arp_schedules ?? []}
-              busy={busy}
-              onResolveArp={(announceStreams) =>
-                act('arp', { ports: selected, announce_streams: announceStreams }, 'arp')
-              }
-              onStartPeriodicArp={(body) =>
-                act('arp/schedule', { ...body, ports: selected }, 'arp/schedule')
-              }
-              onStopPeriodicArp={(ports) => act('arp/stop', ports ? { ports } : {}, 'arp/stop')}
-              onJoinIgmp={(body) => act('igmp/join', { ...body, ports: selected }, 'igmp/join')}
-              onLeaveIgmp={({ group, ports }) =>
-                act('igmp/leave', { group, ports: ports ?? selected }, 'igmp/leave')
-              }
-            />
-          )}
-
-          {section === 'workspace' && (
+          {section === 'control' && (
             <>
+              {mode === 'STL' && (
+                <Protocols
+                  disabled={!writeable || Boolean(busy) || initializing || !owned}
+                  live={state.driver === 'live'}
+                  running={state.running}
+                  selectedPorts={selected}
+                  memberships={state.memberships ?? []}
+                  arpSchedules={state.arp_schedules ?? []}
+                  busy={busy}
+                  onResolveArp={(announceStreams) =>
+                    act('arp', { ports: selected, announce_streams: announceStreams }, 'arp')
+                  }
+                  onStartPeriodicArp={(body) =>
+                    act('arp/schedule', { ...body, ports: selected }, 'arp/schedule')
+                  }
+                  onStopPeriodicArp={(ports) => act('arp/stop', ports ? { ports } : {}, 'arp/stop')}
+                  onJoinIgmp={(body) => act('igmp/join', { ...body, ports: selected }, 'igmp/join')}
+                  onLeaveIgmp={({ group, ports }) =>
+                    act('igmp/leave', { group, ports: ports ?? selected }, 'igmp/leave')
+                  }
+                />
+              )}
+
               {mode === 'STL' && (
                 <EndpointGroups
                   groups={draft.endpoint_groups}
@@ -793,7 +800,9 @@ export default function App() {
                   frozen={frozen}
                   existingStreams={draft.streams}
                   onChangeGroups={handleChangeEndpointGroups}
-                  onGenerateStreams={handleGenerateFromGroups}
+                  onGenerateStreams={(created, replace) =>
+                    void handleGenerateFromGroups(created, replace, false)
+                  }
                   onJoinIgmp={(body) => void act('igmp/join', body, 'igmp/join')}
                 />
               )}
@@ -811,7 +820,11 @@ export default function App() {
                 onClear={() => act('bgp/clear', {}, 'bgp/clear')}
                 onSendTrafficToPool={handleSendTrafficToBgpPool}
               />
+            </>
+          )}
 
+          {section === 'workspace' && (
+            <>
               <TrafficTable
                 mode={mode}
                 streams={draft.streams}
@@ -908,12 +921,12 @@ export default function App() {
             </>
           )}
 
-          {(section === 'workspace' || section === 'events') && (
+          {(section === 'workspace' || section === 'control' || section === 'events') && (
             <EventLog
               events={state.events}
               connected={state.connected}
               busy={busy}
-              compact={section === 'workspace'}
+              compact={section !== 'events'}
               onExportReport={() => void handleExportReport()}
             />
           )}
@@ -960,11 +973,13 @@ export default function App() {
           ports={state.ports}
           selectedPorts={selected}
           limits={limits}
+          owned={owned}
+          writeable={writeable}
           existingStreams={draft.streams}
           onCancel={() => setStressWizardOpen(false)}
-          onGenerate={(created, replace) => {
-            handleGenerateFromGroups(created, replace);
+          onGenerate={(created, replace, compileNow) => {
             setStressWizardOpen(false);
+            void handleGenerateFromGroups(created, replace, compileNow);
           }}
         />
       )}

@@ -1,6 +1,6 @@
 export type Mode = 'STL' | 'ASTF';
 export type Driver = 'demo' | 'live';
-export type Section = 'workspace' | 'results' | 'events' | 'system';
+export type Section = 'workspace' | 'control' | 'results' | 'events' | 'system';
 export type RateUnit = 'pps' | 'mbps' | 'percent';
 export type IpVersion = 4 | 6;
 export type L4Protocol = 'UDP' | 'TCP' | 'ICMP' | 'ICMPv6';

@@ -239,6 +239,7 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     page,
   }) => {
     await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
+    await page.locator('.sidebar').getByRole('button', { name: /Control plane/i }).click();
 
     // Quick Resolve ARP directly from collapsed bar
     await page.getByRole('button', { name: /Resolve ARP/i }).click();
@@ -431,7 +432,8 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
 
-    // Expand Endpoint Groups, add optional VTEPs, verify default stays Native L2/L3, then opt into VXLAN
+    // Open Control plane tab -> Expand Endpoint Groups, add optional VTEPs, verify default stays Native L2/L3, then opt into VXLAN
+    await page.locator('.sidebar').getByRole('button', { name: /Control plane/i }).click();
     const epPanel = page.locator('.ep-panel');
     await epPanel.getByRole('button', { name: /ENDPOINT GROUPS/i }).click();
     await epPanel.getByRole('button', { name: /^Edit$/i }).first().click();
@@ -442,13 +444,15 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await epPanel.getByLabel('Optional VTEP IPv4 (VXLAN only)').fill('20.0.0.2');
     await epPanel.getByRole('button', { name: /^Done$/i }).click();
 
-    // Default encapsulation is Native L2/L3 (must NOT force VXLAN)
+    // Default encapsulation is Native L2/L3 (must NOT force VXLAN); generating jumps to Traffic workspace
     await expect(epPanel.locator('.ep-gen-preview')).toContainText('Will generate 2 native L2/L3 STL streams');
     await epPanel.getByRole('button', { name: /Generate 2 streams/i }).click();
     await expect(page.locator('tbody tr.traffic-row')).toHaveCount(2);
     await expect(page.locator('.traffic-table')).not.toContainText('VXLAN 20200');
 
-    // Explicitly switch Encapsulation to VXLAN overlay + RoCEv2 QoS
+    // Return to Control plane and explicitly switch Encapsulation to VXLAN overlay + RoCEv2 QoS
+    await page.locator('.sidebar').getByRole('button', { name: /Control plane/i }).click();
+    await epPanel.getByRole('button', { name: /ENDPOINT GROUPS/i }).click();
     await epPanel.getByLabel('Generator encapsulation').selectOption('vxlan');
     await expect(epPanel.locator('.ep-gen-preview')).toContainText('Will generate 2 VXLAN overlay STL streams');
     await epPanel.getByLabel('Generator QoS marking').selectOption('roce');
@@ -464,6 +468,7 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     page,
   }) => {
     await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
+    await page.locator('.sidebar').getByRole('button', { name: /Control plane/i }).click();
 
     const bgpPanel = page.locator('.bgp-panel');
     await bgpPanel.getByRole('button', { name: /BGP ROUTING/i }).click();
@@ -478,42 +483,47 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     await bgpPanel.getByRole('button', { name: /Apply BGP & inject/i }).click();
     await expect(bgpPanel).toContainText('BGP ACTIVE');
     await expect(bgpPanel).toContainText('3/3 Established');
+    // Sidebar badge reflects active BGP while away from Control plane
+    await expect(page.locator('.sidebar').getByText('BGP', { exact: true })).toBeVisible();
 
-    // Bridge injected route pool straight into Traffic Matrix and compile
+    // Bridge injected route pool straight into Traffic Matrix (auto-navigates to workspace) and compile
     await bgpPanel.getByRole('button', { name: /Send traffic/i }).first().click();
     await expect(page.locator('.traffic-table')).toContainText('10.200.0.10');
     await page.locator('.traffic-panel').getByRole('button', { name: /Compile 3 streams/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
 
-    await bgpPanel.getByRole('button', { name: /Withdraw & stop BGP/i }).click();
+    await page.locator('.sidebar').getByRole('button', { name: /Control plane/i }).click();
+    await bgpPanel.getByRole('button', { name: /Withdraw BGP/i }).click();
     await expect(bgpPanel).not.toContainText('BGP ACTIVE');
   });
 
-  test('LB Stress Wizard & Multi-Field STLVM (VIP sweep, src_port entropy, flow_stats off)', async ({
+  test('LB Stress Wizard & Multi-Field STLVM (Goal Cards, Advanced VIP/port sweep, Generate & Compile)', async ({
     page,
   }) => {
     await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
 
     await page.getByRole('button', { name: /LB Stress Wizard/i }).click();
     const dialog = page.getByRole('dialog');
-    await expect(dialog).toContainText('LB Stress / 400G Jammer Wizard');
+    await expect(dialog).toContainText('LB Stress Wizard');
 
-    // Pick 10G, IMIX Enterprise, 100 VIPs, disable PG stats on bulk, keep latency probe
+    // Pick 400G DSR goal card -> shows cap banner -> click 10G preset -> pick IMIX
+    await dialog.getByRole('radio', { name: /400G Cilium/i }).click();
+    await expect(dialog).toContainText(/exceeds this host/i);
     await dialog.getByRole('button', { name: '10G', exact: true }).click();
     await dialog.getByLabel('Wizard frame profile').selectOption('imix');
-    await dialog.getByRole('button', { name: '100', exact: true }).click();
-    await dialog.getByLabel(/Disable PG flow-stats on bulk streams/i).check();
-    await dialog.getByRole('button', { name: /Generate 4 stress streams/i }).click();
 
-    // 3 IMIX bulk streams (STATS OFF, 100 VIPs, 16384 sport, RAND) + 1 EF latency probe
+    // Advanced section starts collapsed; expand to confirm 100 VIPs + STATS OFF
+    await dialog.getByRole('button', { name: /Advanced flow, VIP & VM settings/i }).click();
+    await expect(dialog.getByLabel('Wizard VIP count')).toHaveValue('100');
+    await expect(dialog.getByLabel(/Disable PG flow-stats on bulk streams/i)).toBeChecked();
+
+    // 1-click Generate & Compile creates all 4 streams AND compiles immediately
+    await dialog.getByRole('button', { name: /Generate & Compile/i }).click();
     await expect(page.locator('tbody tr.traffic-row')).toHaveCount(4);
     await expect(page.locator('.traffic-table')).toContainText('STATS OFF');
     await expect(page.locator('.traffic-table')).toContainText('×100 VIP');
     await expect(page.locator('.traffic-table')).toContainText('×16384 sport');
     await expect(page.locator('.traffic-table')).toContainText('RAND');
-
-    // Compile all 4 streams cleanly
-    await page.locator('.traffic-panel').getByRole('button', { name: /Compile 4 streams/i }).click();
     await expect(page.locator('.run-pill').first()).toHaveText('COMPILED');
   });
 

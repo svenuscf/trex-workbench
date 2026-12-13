@@ -1,6 +1,7 @@
 import {
   Activity,
   Gauge,
+  GitBranch,
   Layers3,
   Network,
   Radio,
@@ -25,6 +26,7 @@ interface SidebarProps {
 
 const NAV_ITEMS: { id: Section; label: string; icon: typeof Layers3 }[] = [
   { id: 'workspace', label: 'Traffic workspace', icon: Layers3 },
+  { id: 'control', label: 'Control plane', icon: GitBranch },
   { id: 'results', label: 'Live results', icon: Gauge },
   { id: 'events', label: 'Run log', icon: TerminalSquare },
   { id: 'system', label: 'System & access', icon: Settings2 },
@@ -87,6 +89,14 @@ export default function Sidebar({
               >
                 <Icon size={16} aria-hidden="true" />
                 <span>{label}</span>
+                {id === 'control' &&
+                  (state.bgp?.active ||
+                    (state.memberships?.length ?? 0) > 0 ||
+                    (state.arp_schedules?.length ?? 0) > 0) && (
+                    <span className="nav-count nav-count-on" aria-label="Control plane active">
+                      {state.bgp?.active ? 'BGP' : 'ON'}
+                    </span>
+                  )}
                 {id === 'events' && (
                   <span className="nav-count" aria-label={`${state.events.length} events`}>
                     {state.events.length}

@@ -26,6 +26,7 @@ interface TopBarProps {
 
 const SECTION_LABELS: Record<Section, string> = {
   workspace: 'Traffic workspace',
+  control: 'Control plane (ARP · Groups · BGP)',
   results: 'Live results',
   events: 'Run log',
   system: 'System & access',
