@@ -1,4 +1,4 @@
-import type { EndpointGroup, Limits, Mode, Port, Stream, ValidationIssue } from './types';
+import type { EndpointGroup, Limits, Mode, NetworkPolicy, Port, Stream, ValidationIssue } from './types';
 import { minFrameBytes } from './api';
 
 const MAC_RE = /^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/;
@@ -11,46 +11,74 @@ export function isValidMac(value: string | null | undefined): boolean {
 interface SubnetV4 {
   label: string;
   base: number;
+  end: number;
   mask: number;
+  reason?: string;
 }
-
-const LAB_SUBNETS_V4: SubnetV4[] = [
-  { label: '10.0.0.0/8', base: ipv4ToInt('10.0.0.0')!, mask: 0xff000000 >>> 0 },
-  { label: '172.16.0.0/12', base: ipv4ToInt('172.16.0.0')!, mask: 0xfff00000 >>> 0 },
-  { label: '20.0.0.0/24', base: ipv4ToInt('20.0.0.0')!, mask: 0xffffff00 >>> 0 },
-  { label: '198.18.0.0/15', base: ipv4ToInt('198.18.0.0')!, mask: 0xfffe0000 >>> 0 },
-  { label: '192.0.2.0/24', base: ipv4ToInt('192.0.2.0')!, mask: 0xffffff00 >>> 0 },
-  { label: '198.51.100.0/24', base: ipv4ToInt('198.51.100.0')!, mask: 0xffffff00 >>> 0 },
-  { label: '203.0.113.0/24', base: ipv4ToInt('203.0.113.0')!, mask: 0xffffff00 >>> 0 },
-];
-
-const MGMT_SUBNET_V4: SubnetV4 = {
-  label: '192.168.0.0/16',
-  base: ipv4ToInt('192.168.0.0')!,
-  mask: 0xffff0000 >>> 0,
-};
-
-const MCAST_V4: SubnetV4 = {
-  label: '239.0.0.0/8',
-  base: ipv4ToInt('239.0.0.0')!,
-  mask: 0xff000000 >>> 0,
-};
 
 interface SubnetV6 {
   label: string;
   prefix: bigint;
+  end: bigint;
   prefixLen: number;
+  reason?: string;
 }
 
-const LAB_SUBNETS_V6: SubnetV6[] = [
-  { label: 'fd00::/8', prefix: ipv6ToBigInt('fd00::')!, prefixLen: 8 },
-  { label: '2001:db8::/32', prefix: ipv6ToBigInt('2001:db8::')!, prefixLen: 32 },
-];
-
-const MCAST_V6: SubnetV6 = {
-  label: 'ff05::/16',
-  prefix: ipv6ToBigInt('ff05::')!,
-  prefixLen: 16,
+export const DEFAULT_NETWORK_POLICY: NetworkPolicy = {
+  strict: false,
+  session_override_allowed: true,
+  allow_public: false,
+  default_v4: [
+    { cidr: '10.0.0.0/8', rfc: 'RFC 1918 Private' },
+    { cidr: '172.16.0.0/12', rfc: 'RFC 1918 Private' },
+    { cidr: '192.168.0.0/16', rfc: 'RFC 1918 Private' },
+    { cidr: '100.64.0.0/10', rfc: 'RFC 6598 Shared / CGNAT' },
+    { cidr: '198.18.0.0/15', rfc: 'RFC 2544 Benchmarking' },
+    { cidr: '192.0.2.0/24', rfc: 'RFC 5737 TEST-NET-1' },
+    { cidr: '198.51.100.0/24', rfc: 'RFC 5737 TEST-NET-2' },
+    { cidr: '203.0.113.0/24', rfc: 'RFC 5737 TEST-NET-3' },
+    { cidr: '20.0.0.0/24', rfc: 'Legacy TRex default' },
+  ],
+  default_v6: [
+    { cidr: 'fc00::/7', rfc: 'RFC 4193 ULA' },
+    { cidr: '2001:db8::/32', rfc: 'RFC 3849 Documentation' },
+    { cidr: '2001:2::/48', rfc: 'RFC 5180 Benchmarking' },
+    { cidr: '3fff::/20', rfc: 'RFC 9637 Documentation' },
+  ],
+  env_allow_v4: [],
+  env_allow_v6: [],
+  session_allow_v4: [],
+  session_allow_v6: [],
+  allow_v4: [
+    '10.0.0.0/8',
+    '172.16.0.0/12',
+    '192.168.0.0/16',
+    '100.64.0.0/10',
+    '198.18.0.0/15',
+    '192.0.2.0/24',
+    '198.51.100.0/24',
+    '203.0.113.0/24',
+    '20.0.0.0/24',
+  ],
+  allow_v6: ['fc00::/7', '2001:db8::/32', '2001:2::/48', '3fff::/20'],
+  mcast_v4: '239.0.0.0/8',
+  mcast_v6: 'ff05::/16',
+  deny_v4: [],
+  deny_v6: [],
+  reserved_v4: [
+    { cidr: '0.0.0.0/8', rfc: "RFC 1122 'this network'" },
+    { cidr: '127.0.0.0/8', rfc: 'RFC 1122 loopback' },
+    { cidr: '169.254.0.0/16', rfc: 'RFC 3927 link-local' },
+    { cidr: '224.0.0.0/4', rfc: 'RFC 5771 multicast' },
+    { cidr: '240.0.0.0/4', rfc: 'RFC 1112 reserved / broadcast' },
+  ],
+  reserved_v6: [
+    { cidr: '::/128', rfc: 'RFC 4291 unspecified' },
+    { cidr: '::1/128', rfc: 'RFC 4291 loopback' },
+    { cidr: 'fe80::/10', rfc: 'RFC 4291 link-local' },
+    { cidr: 'ff00::/8', rfc: 'RFC 4291 multicast' },
+  ],
+  invalid_entries: [],
 };
 
 export function ipv4ToInt(value: string): number | null {
@@ -88,6 +116,34 @@ export function ipv6ToBigInt(value: string): bigint | null {
   return result;
 }
 
+function parseSubnetV4(cidr: string, reason?: string): SubnetV4 | null {
+  const [ipStr, plenStr] = cidr.trim().split('/');
+  const ip = ipv4ToInt(ipStr ?? '');
+  if (ip === null) return null;
+  const plen = plenStr === undefined ? 32 : Number(plenStr);
+  if (!Number.isInteger(plen) || plen < 0 || plen > 32) return null;
+  const mask = plen === 0 ? 0 : (0xffffffff << (32 - plen)) >>> 0;
+  const base = (ip & mask) >>> 0;
+  const hostSpan = plen === 0 ? 0xffffffff : ((~mask) >>> 0);
+  const end = (base + hostSpan) >>> 0;
+  return { label: `${ipStr}/${plen}`, base, end, mask, reason };
+}
+
+function parseSubnetV6(cidr: string, reason?: string): SubnetV6 | null {
+  const [ipStr, plenStr] = cidr.trim().split('/');
+  const ip = ipv6ToBigInt(ipStr ?? '');
+  if (ip === null) return null;
+  const plen = plenStr === undefined ? 128 : Number(plenStr);
+  if (!Number.isInteger(plen) || plen < 0 || plen > 128) return null;
+  const shift = BigInt(128 - plen);
+  const prefix = plen === 0 ? 0n : (ip >> shift) << shift;
+  const end = prefix + ((1n << shift) - 1n);
+  return { label: `${ipStr}/${plen}`, prefix, end, prefixLen: plen, reason };
+}
+
+const MCAST_V4 = parseSubnetV4('239.0.0.0/8', 'RFC 2365 Admin-Scoped Multicast')!;
+const MCAST_V6 = parseSubnetV6('ff05::/16', 'RFC 4291 Site-Local Multicast')!;
+
 function inSubnetV4(ip: number, subnet: SubnetV4): boolean {
   return ((ip & subnet.mask) >>> 0) === subnet.base;
 }
@@ -95,6 +151,153 @@ function inSubnetV4(ip: number, subnet: SubnetV4): boolean {
 function inSubnetV6(ip: bigint, subnet: SubnetV6): boolean {
   const shift = BigInt(128 - subnet.prefixLen);
   return (ip >> shift) === (subnet.prefix >> shift);
+}
+
+interface CompiledPolicy {
+  raw: NetworkPolicy;
+  allowV4: SubnetV4[];
+  allowV6: SubnetV6[];
+  denyV4: SubnetV4[];
+  denyV6: SubnetV6[];
+  reservedV4: SubnetV4[];
+  reservedV6: SubnetV6[];
+  mcastV4: SubnetV4;
+  mcastV6: SubnetV6;
+}
+
+function compilePolicy(policy?: NetworkPolicy | null): CompiledPolicy {
+  const p = policy ?? DEFAULT_NETWORK_POLICY;
+  return {
+    raw: p,
+    allowV4: p.allow_v4.map((c) => parseSubnetV4(c)).filter((x): x is SubnetV4 => x !== null),
+    allowV6: p.allow_v6.map((c) => parseSubnetV6(c)).filter((x): x is SubnetV6 => x !== null),
+    denyV4: p.deny_v4.map((c) => parseSubnetV4(c)).filter((x): x is SubnetV4 => x !== null),
+    denyV6: p.deny_v6.map((c) => parseSubnetV6(c)).filter((x): x is SubnetV6 => x !== null),
+    reservedV4: p.reserved_v4
+      .map((e) => parseSubnetV4(e.cidr, e.rfc))
+      .filter((x): x is SubnetV4 => x !== null),
+    reservedV6: p.reserved_v6
+      .map((e) => parseSubnetV6(e.cidr, e.rfc))
+      .filter((x): x is SubnetV6 => x !== null),
+    mcastV4: parseSubnetV4(p.mcast_v4) ?? MCAST_V4,
+    mcastV6: parseSubnetV6(p.mcast_v6) ?? MCAST_V6,
+  };
+}
+
+interface IpCheckResult {
+  error?: string;
+  matchedV4?: SubnetV4;
+  matchedV6?: SubnetV6;
+  suggestedCidr?: string;
+}
+
+function checkIpV4(
+  rawIp: string,
+  ip: number,
+  label: string,
+  allowMcast: boolean,
+  pol: CompiledPolicy,
+): IpCheckResult {
+  for (const d of pol.denyV4) {
+    if (inSubnetV4(ip, d)) {
+      return { error: `${label} (${rawIp}) is blocked by host policy TREX_GUI_DENY_CIDRS (${d.label}).` };
+    }
+  }
+  if (allowMcast && inSubnetV4(ip, pol.mcastV4)) {
+    return { matchedV4: pol.mcastV4 };
+  }
+  for (const r of pol.reservedV4) {
+    if (inSubnetV4(ip, r)) {
+      if (r.label === '224.0.0.0/4' && allowMcast) {
+        return { error: `${label} (${rawIp}) must use RFC 2365 multicast (${pol.mcastV4.label}).` };
+      }
+      return { error: `${label} (${rawIp}) is in RFC reserved range ${r.label} (${r.reason ?? 'reserved'}).` };
+    }
+  }
+  if (pol.raw.allow_public) {
+    return {};
+  }
+  const matched = pol.allowV4.find((n) => inSubnetV4(ip, n));
+  if (matched) return { matchedV4: matched };
+  const suffix = pol.raw.strict
+    ? 'Host runs in strict CIDR mode — update TREX_GUI_ALLOW_CIDRS on the host.'
+    : 'Add a custom CIDR or enable public IP override in System & access.';
+  return {
+    error: `${label} (${rawIp}) is outside allowed RFC lab networks. ${suffix}`,
+    suggestedCidr: pol.raw.strict ? undefined : `${rawIp.trim()}/32`,
+  };
+}
+
+function checkIpV6(
+  rawIp: string,
+  ip: bigint,
+  label: string,
+  allowMcast: boolean,
+  pol: CompiledPolicy,
+): IpCheckResult {
+  for (const d of pol.denyV6) {
+    if (inSubnetV6(ip, d)) {
+      return { error: `${label} (${rawIp}) is blocked by host policy TREX_GUI_DENY_CIDRS (${d.label}).` };
+    }
+  }
+  if (allowMcast && inSubnetV6(ip, pol.mcastV6)) {
+    return { matchedV6: pol.mcastV6 };
+  }
+  for (const r of pol.reservedV6) {
+    if (inSubnetV6(ip, r)) {
+      if (r.label === 'ff00::/8' && allowMcast) {
+        return { error: `${label} (${rawIp}) must use RFC 4291 site-local multicast (${pol.mcastV6.label}).` };
+      }
+      return { error: `${label} (${rawIp}) is in RFC reserved range ${r.label} (${r.reason ?? 'reserved'}).` };
+    }
+  }
+  if (pol.raw.allow_public) {
+    return {};
+  }
+  const matched = pol.allowV6.find((n) => inSubnetV6(ip, n));
+  if (matched) return { matchedV6: matched };
+  const suffix = pol.raw.strict
+    ? 'Host runs in strict CIDR mode — update TREX_GUI_ALLOW_CIDRS on the host.'
+    : 'Add a custom CIDR or enable public IP override in System & access.';
+  return {
+    error: `${label} (${rawIp}) is outside allowed RFC IPv6 lab networks. ${suffix}`,
+    suggestedCidr: pol.raw.strict ? undefined : `${rawIp.trim()}/128`,
+  };
+}
+
+function checkRangeV4(start: number, count: number, matched: SubnetV4 | undefined, pol: CompiledPolicy): string | null {
+  if (count <= 1) return null;
+  const end = (start + Math.max(0, Math.floor(count) - 1)) >>> 0;
+  if (end < start) return `IPv4 range (${count}) overflows 255.255.255.255.`;
+  for (const d of pol.denyV4) {
+    if (start <= d.end && end >= d.base) return `Range (${count}) crosses host-blocked ${d.label}.`;
+  }
+  for (const r of pol.reservedV4) {
+    if (start <= r.end && end >= r.base) return `Range (${count}) crosses RFC reserved ${r.label}.`;
+  }
+  if (pol.raw.allow_public) return null;
+  if (!matched || !inSubnetV4(end, matched)) {
+    return `Range (${count}) leaves allowed prefix ${matched?.label ?? 'network'}.`;
+  }
+  return null;
+}
+
+function checkRangeV6(start: bigint, count: number, matched: SubnetV6 | undefined, pol: CompiledPolicy): string | null {
+  if (count <= 1) return null;
+  const low32 = start & 0xffffffffn;
+  const end = start + BigInt(Math.max(0, Math.floor(count) - 1));
+  if (low32 + BigInt(count - 1) > 0xffffffffn) return 'IPv6 range overflows the lower 32 bits.';
+  for (const d of pol.denyV6) {
+    if (start <= d.end && end >= d.prefix) return `IPv6 range (${count}) crosses host-blocked ${d.label}.`;
+  }
+  for (const r of pol.reservedV6) {
+    if (start <= r.end && end >= r.prefix) return `IPv6 range (${count}) crosses RFC reserved ${r.label}.`;
+  }
+  if (pol.raw.allow_public) return null;
+  if (!matched || !inSubnetV6(end, matched)) {
+    return `IPv6 range (${count}) leaves allowed prefix ${matched?.label ?? 'network'}.`;
+  }
+  return null;
 }
 
 export function validateMulticastGroup(group: string): string | null {
@@ -161,6 +364,7 @@ export function validateProfile(params: {
   duration: number;
   continuous: boolean;
   limits?: Limits;
+  policy?: NetworkPolicy;
 }): ValidationIssue[] {
   const {
     mode,
@@ -170,7 +374,9 @@ export function validateProfile(params: {
     duration,
     continuous,
     limits = { pps: 14880952, mbps: 10000, percent: 100, duration: 300 },
+    policy,
   } = params;
+  const pol = compilePolicy(policy);
   const effectiveLimits = limits;
   const issues: ValidationIssue[] = [];
   const enabled = streams.filter((s) => s.enabled);
@@ -234,33 +440,26 @@ export function validateProfile(params: {
           tab: 'headers',
           message: `${prefix}: Source IPv4 is invalid.`,
         });
-      } else if (inSubnetV4(src, MGMT_SUBNET_V4)) {
-        issues.push({
-          id: `src-mgmt-${s.id}`,
-          streamId: s.id,
-          field: 'src_ip',
-          tab: 'headers',
-          message: `${prefix}: 192.168/16 management networks cannot be used as traffic endpoints.`,
-        });
       } else {
-        const net = LAB_SUBNETS_V4.find((n) => inSubnetV4(src, n));
-        if (!net) {
+        const res = checkIpV4(s.src_ip, src, 'Source IPv4', false, pol);
+        if (res.error) {
           issues.push({
             id: `src-lab-${s.id}`,
             streamId: s.id,
             field: 'src_ip',
             tab: 'headers',
-            message: `${prefix}: Source IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.`,
+            message: `${prefix}: ${res.error}`,
+            suggestedCidr: res.suggestedCidr,
           });
         } else if (s.flows > 1) {
-          const end = (src + Math.max(0, Math.floor(s.flows) - 1)) >>> 0;
-          if (end < src || !inSubnetV4(end, net)) {
+          const rerr = checkRangeV4(src, s.flows, res.matchedV4, pol);
+          if (rerr) {
             issues.push({
               id: `flows-range-${s.id}`,
               streamId: s.id,
               field: 'flows',
               tab: 'headers',
-              message: `${prefix}: ${s.flows} source flows starting at ${s.src_ip} exceed ${net.label}.`,
+              message: `${prefix}: Source flows — ${rerr}`,
             });
           }
         }
@@ -274,25 +473,16 @@ export function validateProfile(params: {
           tab: 'headers',
           message: `${prefix}: Destination IPv4 is invalid.`,
         });
-      } else if (inSubnetV4(dst, MGMT_SUBNET_V4)) {
-        issues.push({
-          id: `dst-mgmt-${s.id}`,
-          streamId: s.id,
-          field: 'dst_ip',
-          tab: 'headers',
-          message: `${prefix}: 192.168/16 management networks cannot be used as traffic endpoints.`,
-        });
       } else {
-        const dstOk =
-          LAB_SUBNETS_V4.some((n) => inSubnetV4(dst, n)) ||
-          (s.protocol === 'UDP' && inSubnetV4(dst, MCAST_V4));
-        if (!dstOk) {
+        const res = checkIpV4(s.dst_ip, dst, 'Destination IPv4', s.protocol === 'UDP', pol);
+        if (res.error) {
           issues.push({
             id: `dst-lab-${s.id}`,
             streamId: s.id,
             field: 'dst_ip',
             tab: 'headers',
-            message: `${prefix}: Destination IPv4 must be in 10/8, 172.16/12, 20.0.0/24 (or 239/8 for UDP multicast).`,
+            message: `${prefix}: ${res.error}`,
+            suggestedCidr: res.suggestedCidr,
           });
         }
       }
@@ -317,14 +507,15 @@ export function validateProfile(params: {
           message: `${prefix}: Source IPv6 is invalid.`,
         });
       } else {
-        const net = LAB_SUBNETS_V6.find((n) => inSubnetV6(src, n));
-        if (!net) {
+        const res = checkIpV6(s.src_ip, src, 'Source IPv6', false, pol);
+        if (res.error) {
           issues.push({
             id: `src-lab-${s.id}`,
             streamId: s.id,
             field: 'src_ip',
             tab: 'headers',
-            message: `${prefix}: Source IPv6 must be in fd00::/8 or 2001:db8::/32.`,
+            message: `${prefix}: ${res.error}`,
+            suggestedCidr: res.suggestedCidr,
           });
         } else if (s.flows > 1) {
           if (s.protocol === 'ICMPv6') {
@@ -336,15 +527,14 @@ export function validateProfile(params: {
               message: `${prefix}: ICMPv6 supports 1 source flow (hardware checksum limit).`,
             });
           } else {
-            const low32 = src & 0xffffffffn;
-            const end = src + BigInt(Math.max(0, Math.floor(s.flows) - 1));
-            if (low32 + BigInt(s.flows - 1) > 0xffffffffn || !inSubnetV6(end, net)) {
+            const rerr = checkRangeV6(src, s.flows, res.matchedV6, pol);
+            if (rerr) {
               issues.push({
                 id: `flows-range-${s.id}`,
                 streamId: s.id,
                 field: 'flows',
                 tab: 'headers',
-                message: `${prefix}: IPv6 source flow range exceeds ${net.label} / low 32 bits.`,
+                message: `${prefix}: ${rerr}`,
               });
             }
           }
@@ -360,16 +550,15 @@ export function validateProfile(params: {
           message: `${prefix}: Destination IPv6 is invalid.`,
         });
       } else {
-        const dstOk =
-          LAB_SUBNETS_V6.some((n) => inSubnetV6(dst, n)) ||
-          (s.protocol === 'UDP' && inSubnetV6(dst, MCAST_V6));
-        if (!dstOk) {
+        const res = checkIpV6(s.dst_ip, dst, 'Destination IPv6', s.protocol === 'UDP', pol);
+        if (res.error) {
           issues.push({
             id: `dst-lab-${s.id}`,
             streamId: s.id,
             field: 'dst_ip',
             tab: 'headers',
-            message: `${prefix}: Destination IPv6 must be in fd00::/8, 2001:db8::/32 (or ff05::/16 for UDP).`,
+            message: `${prefix}: ${res.error}`,
+            suggestedCidr: res.suggestedCidr,
           });
         }
       }
@@ -435,16 +624,35 @@ export function validateProfile(params: {
     } else if (df > 1 && s.ip_version === 4) {
       const dstInt = ipv4ToInt(s.dst_ip);
       if (dstInt !== null) {
-        const net = LAB_SUBNETS_V4.find((n) => inSubnetV4(dstInt, n));
-        const dend = (dstInt + df - 1) >>> 0;
-        if (!net || dend < dstInt || !inSubnetV4(dend, net)) {
-          issues.push({
-            id: `dst-flows-range-${s.id}`,
-            streamId: s.id,
-            field: 'dst_flows',
-            tab: 'headers',
-            message: `${prefix}: ${df} destination VIPs starting at ${s.dst_ip} leave ${net?.label ?? 'allowed lab subnets'}.`,
-          });
+        const dres = checkIpV4(s.dst_ip, dstInt, 'Destination IPv4', false, pol);
+        if (!dres.error) {
+          const rerr = checkRangeV4(dstInt, df, dres.matchedV4, pol);
+          if (rerr) {
+            issues.push({
+              id: `dst-flows-range-${s.id}`,
+              streamId: s.id,
+              field: 'dst_flows',
+              tab: 'headers',
+              message: `${prefix}: Destination VIPs — ${rerr}`,
+            });
+          }
+        }
+      }
+    } else if (df > 1 && s.ip_version === 6) {
+      const dstInt = ipv6ToBigInt(s.dst_ip);
+      if (dstInt !== null) {
+        const dres = checkIpV6(s.dst_ip, dstInt, 'Destination IPv6', false, pol);
+        if (!dres.error) {
+          const rerr = checkRangeV6(dstInt, df, dres.matchedV6, pol);
+          if (rerr) {
+            issues.push({
+              id: `dst-flows-range-${s.id}`,
+              streamId: s.id,
+              field: 'dst_flows',
+              tab: 'headers',
+              message: `${prefix}: Destination VIPs — ${rerr}`,
+            });
+          }
         }
       }
     } else {
@@ -589,16 +797,20 @@ export function validateProfile(params: {
             streamId: s.id,
             field: 'vxlan_src_ip',
             tab: 'qos',
-            message: `${prefix}: VXLAN outer source VTEP must be a valid lab IPv4 address.`,
+            message: `${prefix}: VXLAN outer source VTEP must be a valid IPv4 address.`,
           });
-        } else if (inSubnetV4(vsrc, MGMT_SUBNET_V4) || !LAB_SUBNETS_V4.some((n) => inSubnetV4(vsrc, n))) {
-          issues.push({
-            id: `vxlan-src-lab-${s.id}`,
-            streamId: s.id,
-            field: 'vxlan_src_ip',
-            tab: 'qos',
-            message: `${prefix}: VXLAN source VTEP must be in 10/8, 172.16/12, or 20.0.0/24.`,
-          });
+        } else {
+          const res = checkIpV4(s.vxlan_src_ip ?? '', vsrc, 'VXLAN source VTEP', false, pol);
+          if (res.error) {
+            issues.push({
+              id: `vxlan-src-lab-${s.id}`,
+              streamId: s.id,
+              field: 'vxlan_src_ip',
+              tab: 'qos',
+              message: `${prefix}: ${res.error}`,
+              suggestedCidr: res.suggestedCidr,
+            });
+          }
         }
         if (vdst === null) {
           issues.push({
@@ -606,19 +818,20 @@ export function validateProfile(params: {
             streamId: s.id,
             field: 'vxlan_dst_ip',
             tab: 'qos',
-            message: `${prefix}: VXLAN outer destination VTEP must be a valid lab IPv4 address.`,
+            message: `${prefix}: VXLAN outer destination VTEP must be a valid IPv4 address.`,
           });
-        } else if (
-          inSubnetV4(vdst, MGMT_SUBNET_V4) ||
-          (!LAB_SUBNETS_V4.some((n) => inSubnetV4(vdst, n)) && !inSubnetV4(vdst, MCAST_V4))
-        ) {
-          issues.push({
-            id: `vxlan-dst-lab-${s.id}`,
-            streamId: s.id,
-            field: 'vxlan_dst_ip',
-            tab: 'qos',
-            message: `${prefix}: VXLAN destination VTEP must be in 10/8, 172.16/12, 20.0.0/24, or 239/8.`,
-          });
+        } else {
+          const res = checkIpV4(s.vxlan_dst_ip ?? '', vdst, 'VXLAN destination VTEP', true, pol);
+          if (res.error) {
+            issues.push({
+              id: `vxlan-dst-lab-${s.id}`,
+              streamId: s.id,
+              field: 'vxlan_dst_ip',
+              tab: 'qos',
+              message: `${prefix}: ${res.error}`,
+              suggestedCidr: res.suggestedCidr,
+            });
+          }
         }
         if (!Number.isInteger(s.vxlan_udp_port) || s.vxlan_udp_port < 1 || s.vxlan_udp_port > 65535) {
           issues.push({
@@ -779,7 +992,8 @@ export function validateProfile(params: {
   return issues;
 }
 
-export function validateEndpointGroup(g: EndpointGroup): string[] {
+export function validateEndpointGroup(g: EndpointGroup, policy?: NetworkPolicy): string[] {
+  const pol = compilePolicy(policy);
   const errs: string[] = [];
   if (!g.name.trim()) errs.push('Name is required.');
   if (!Number.isInteger(g.count) || g.count < 1 || g.count > 4096) {
@@ -789,17 +1003,13 @@ export function validateEndpointGroup(g: EndpointGroup): string[] {
     const ip = ipv4ToInt(g.base_ip);
     if (ip === null) {
       errs.push('Base IPv4 is invalid.');
-    } else if (inSubnetV4(ip, MGMT_SUBNET_V4)) {
-      errs.push('192.168/16 management networks are blocked.');
     } else {
-      const net = LAB_SUBNETS_V4.find((n) => inSubnetV4(ip, n));
-      if (!net) {
-        errs.push('Base IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.');
+      const res = checkIpV4(g.base_ip, ip, 'Base IPv4', false, pol);
+      if (res.error) {
+        errs.push(res.error);
       } else if (g.count > 1) {
-        const end = (ip + g.count - 1) >>> 0;
-        if (end < ip || !inSubnetV4(end, net)) {
-          errs.push(`Host range (${g.count}) leaves ${net.label}.`);
-        }
+        const rerr = checkRangeV4(ip, g.count, res.matchedV4, pol);
+        if (rerr) errs.push(`Host ${rerr}`);
       }
     }
   } else {
@@ -807,15 +1017,12 @@ export function validateEndpointGroup(g: EndpointGroup): string[] {
     if (ip === null) {
       errs.push('Base IPv6 is invalid.');
     } else {
-      const net = LAB_SUBNETS_V6.find((n) => inSubnetV6(ip, n));
-      if (!net) {
-        errs.push('Base IPv6 must be in fd00::/8 or 2001:db8::/32.');
+      const res = checkIpV6(g.base_ip, ip, 'Base IPv6', false, pol);
+      if (res.error) {
+        errs.push(res.error);
       } else if (g.count > 1) {
-        const low32 = ip & 0xffffffffn;
-        const end = ip + BigInt(g.count - 1);
-        if (low32 + BigInt(g.count - 1) > 0xffffffffn || !inSubnetV6(end, net)) {
-          errs.push(`IPv6 host range (${g.count}) leaves ${net.label}.`);
-        }
+        const rerr = checkRangeV6(ip, g.count, res.matchedV6, pol);
+        if (rerr) errs.push(`Host ${rerr}`);
       }
     }
   }
@@ -832,8 +1039,11 @@ export function validateEndpointGroup(g: EndpointGroup): string[] {
   if (!isValidMac(g.mac)) errs.push('MAC must match aa:bb:cc:dd:ee:ff.');
   if (g.vtep_ip && g.vtep_ip.trim()) {
     const v = ipv4ToInt(g.vtep_ip);
-    if (v === null || inSubnetV4(v, MGMT_SUBNET_V4) || !LAB_SUBNETS_V4.some((n) => inSubnetV4(v, n))) {
-      errs.push('VTEP IPv4 must be in 10/8, 172.16/12, or 20.0.0/24.');
+    if (v === null) {
+      errs.push('VTEP IPv4 is invalid.');
+    } else {
+      const res = checkIpV4(g.vtep_ip, v, 'VTEP IPv4', false, pol);
+      if (res.error) errs.push(res.error);
     }
   }
   if (g.vni !== null && (!Number.isInteger(g.vni) || g.vni < 1 || g.vni > 16_777_215)) {

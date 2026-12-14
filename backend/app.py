@@ -27,6 +27,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, model_validator
 
 from .routing import BgpConfigRequest, build_bird_config, parse_bird_protocols
+from .netpolicy import (
+    MCAST_NET_V4,
+    MCAST_NET_V6,
+    policy_snapshot,
+    update_session_policy,
+    validate_ip,
+    validate_ip_range,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 LIVE_ENABLED = os.getenv("TREX_GUI_ALLOW_LIVE_TRAFFIC", "0") == "1"
@@ -55,22 +63,13 @@ SERVER = os.getenv("TREX_SERVER", "127.0.0.1")
 PYBIRD_PORT = int(os.getenv("TREX_PYBIRD_PORT", "4509"))
 REPORTS = Path(os.getenv("TREX_GUI_REPORTS", str(Path.home() / ".local/state/trex-workbench/reports")))
 
-LAB_NETS = tuple(
-    ipaddress.ip_network(n)
-    for n in (
-        "10.0.0.0/8",
-        "172.16.0.0/12",
-        "20.0.0.0/24",
-        "198.18.0.0/15",   # RFC 2544 benchmarking interconnect
-        "192.0.2.0/24",    # RFC 5737 TEST-NET-1
-        "198.51.100.0/24", # RFC 5737 TEST-NET-2
-        "203.0.113.0/24",  # RFC 5737 TEST-NET-3
-    )
-)
-MCAST_NET_V4 = ipaddress.ip_network("239.0.0.0/8")
-LAB_NETS_V6 = tuple(ipaddress.ip_network(n) for n in ("fd00::/8", "2001:db8::/32"))
-MCAST_NET_V6 = ipaddress.ip_network("ff05::/16")
 MAX_GARP_PER_PORT = 32
+
+
+class NetworkPolicyUpdate(BaseModel):
+    session_allow_cidrs: list[str] = Field(default_factory=list, max_length=64)
+    allow_public: bool = False
+    confirmation: str | None = None
 
 
 def rate_limits() -> dict[str, float]:
@@ -195,51 +194,35 @@ class PacketFields(BaseModel):
         else:
             self.latency = self.flow_stats == "latency"
 
-        mgmt = ipaddress.ip_network("192.168.0.0/16")
         if self.ip_version == 4:
             if self.protocol == "ICMPv6":
                 raise ValueError("ICMPv6 requires IPv6; use ICMP for IPv4")
-            if src in mgmt or dst in mgmt:
-                raise ValueError("Home management networks cannot be traffic-profile endpoints")
-            if not any(src in n for n in LAB_NETS):
-                raise ValueError("Use lab addresses in 10/8, 172.16/12, 20.0.0/24, 198.18/15 (RFC 2544), or RFC 5737 test-nets")
-            dst_allowed = any(dst in n for n in LAB_NETS) or (self.protocol == "UDP" and dst in MCAST_NET_V4)
-            if not dst_allowed:
-                raise ValueError("Use lab addresses in 10/8, 172.16/12, 20.0.0/24, 198.18/15, RFC 5737, or 239/8 multicast for UDP")
-            base = int(src)
-            last = ipaddress.IPv4Address(base + self.flows - 1)
-            if not any(src in n and last in n for n in LAB_NETS):
-                raise ValueError("Source flow range leaves the private lab network")
+            self.src_ip = validate_ip(self.src_ip, 4, "Source IPv4")
+            self.dst_ip = validate_ip(
+                self.dst_ip,
+                4,
+                "Destination IPv4",
+                allow_multicast=(self.protocol == "UDP"),
+            )
+            validate_ip_range(self.src_ip, self.flows, 4, "Source flow range")
             if self.dst_flows > 1:
-                dbase = int(dst)
-                dlast = ipaddress.IPv4Address(dbase + self.dst_flows - 1)
-                if dlast in mgmt or not any(dst in n and dlast in n for n in LAB_NETS):
-                    raise ValueError("Destination / VIP flow range leaves the allowed lab network")
+                validate_ip_range(self.dst_ip, self.dst_flows, 4, "Destination / VIP flow range")
         else:
             if self.protocol == "ICMP":
                 raise ValueError("Use ICMPv6 for IPv6 streams")
-            if not any(src in n for n in LAB_NETS_V6):
-                raise ValueError("Use IPv6 lab addresses in fd00::/8 or 2001:db8::/32")
-            dst_allowed = any(dst in n for n in LAB_NETS_V6) or (self.protocol == "UDP" and dst in MCAST_NET_V6)
-            if not dst_allowed:
-                raise ValueError("Use IPv6 lab addresses in fd00::/8, 2001:db8::/32, or ff05::/16 multicast for UDP")
+            self.src_ip = validate_ip(self.src_ip, 6, "Source IPv6")
+            self.dst_ip = validate_ip(
+                self.dst_ip,
+                6,
+                "Destination IPv6",
+                allow_multicast=(self.protocol == "UDP"),
+            )
             if self.flows > 1 or self.dst_flows > 1:
                 if self.protocol == "ICMPv6":
                     raise ValueError("ICMPv6 streams currently support 1 source/destination flow (hardware checksum limit)")
-            if self.flows > 1:
-                low32 = int(src) & 0xffffffff
-                if low32 + self.flows - 1 > 0xffffffff:
-                    raise ValueError("IPv6 source flow range overflows the lower 32 bits")
-                last_v6 = ipaddress.IPv6Address(int(src) + self.flows - 1)
-                if not any(src in n and last_v6 in n for n in LAB_NETS_V6):
-                    raise ValueError("IPv6 source flow range leaves the lab prefix")
+            validate_ip_range(self.src_ip, self.flows, 6, "IPv6 source flow range")
             if self.dst_flows > 1:
-                dlow32 = int(dst) & 0xffffffff
-                if dlow32 + self.dst_flows - 1 > 0xffffffff:
-                    raise ValueError("IPv6 destination flow range overflows the lower 32 bits")
-                dlast_v6 = ipaddress.IPv6Address(int(dst) + self.dst_flows - 1)
-                if not any(dst in n and dlast_v6 in n for n in LAB_NETS_V6):
-                    raise ValueError("IPv6 destination flow range leaves the lab prefix")
+                validate_ip_range(self.dst_ip, self.dst_flows, 6, "IPv6 destination flow range")
 
         if self.protocol in ("UDP", "TCP"):
             if self.src_port_count > 1 and self.src_port + self.src_port_count - 1 > 65535:
@@ -250,19 +233,10 @@ class PacketFields(BaseModel):
         if self.vxlan_enabled:
             if not self.vxlan_src_ip or not self.vxlan_dst_ip:
                 raise ValueError("VXLAN encapsulation requires outer source and destination VTEP IPv4 addresses")
-            try:
-                vsrc = ipaddress.IPv4Address(self.vxlan_src_ip.strip())
-                vdst = ipaddress.IPv4Address(self.vxlan_dst_ip.strip())
-            except ValueError as exc:
-                raise ValueError("VXLAN outer VTEP endpoints must be valid IPv4 addresses") from exc
-            self.vxlan_src_ip = str(vsrc)
-            self.vxlan_dst_ip = str(vdst)
-            if vsrc in mgmt or vdst in mgmt:
-                raise ValueError("Home management networks cannot be VXLAN VTEP endpoints")
-            if not any(vsrc in n for n in LAB_NETS):
-                raise ValueError("VXLAN source VTEP must be in 10/8, 172.16/12, or 20.0.0/24")
-            if not (any(vdst in n for n in LAB_NETS) or vdst in MCAST_NET_V4):
-                raise ValueError("VXLAN destination VTEP must be in 10/8, 172.16/12, 20.0.0/24, or 239/8 multicast")
+            self.vxlan_src_ip = validate_ip(self.vxlan_src_ip, 4, "VXLAN source VTEP")
+            self.vxlan_dst_ip = validate_ip(
+                self.vxlan_dst_ip, 4, "VXLAN destination VTEP", allow_multicast=True
+            )
         else:
             if self.vxlan_src_ip is not None and not self.vxlan_src_ip.strip():
                 self.vxlan_src_ip = None
@@ -795,8 +769,10 @@ class Bench:
                                 "src_mac": f"02:00:00:00:00:{port+1:02x}", "vlan": "-"})
             if p.get("layer_mode") != "IPv4" or (body.vlan is None and p.get("vlan", "-") != "-"):
                 raise HTTPException(422, "IGMPv2 requires an untagged port with configured IPv4")
-            if not any(ipaddress.IPv4Address(p["src_ipv4"]) in n for n in LAB_NETS):
-                raise HTTPException(422, "IGMP source must be a configured lab IP")
+            try:
+                validate_ip(p["src_ipv4"], 4, "IGMP source IPv4")
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
             now_wall = time.time()
             rows.append({
                 "port": port, "group": body.group, "source": p["src_ipv4"], "mac": p["src_mac"],
@@ -1219,6 +1195,23 @@ class Bench:
             "success",
         )
 
+    def update_network_policy(self, body: NetworkPolicyUpdate):
+        if self.connected and self.driver == "live" and not LIVE_ENABLED:
+            raise HTTPException(403, "Live controls locked. Explicitly enable TREX_GUI_ALLOW_LIVE_TRAFFIC=1 on the backend when the lab is ready")
+        if self.running:
+            raise HTTPException(409, "Stop the current run before changing network address policy")
+        try:
+            pol = update_session_policy(body.session_allow_cidrs, body.allow_public, body.confirmation)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        extra = [*pol["session_allow_v4"], *pol["session_allow_v6"]]
+        if pol["allow_public"]:
+            self.event("Network policy override: any routable public IP allowed for this session (RFC reserved & host deny rules still enforced)", "warning")
+        elif extra:
+            self.event(f"Network policy updated: custom session CIDRs {', '.join(extra)}", "warning")
+        else:
+            self.event("Network policy reset to built-in RFC lab defaults")
+
     def bgp_clear(self, quiet: bool = False):
         if not quiet:
             self.require(True)
@@ -1330,6 +1323,7 @@ class Bench:
                 "engine": "Synthetic demo" if self.driver == "demo" else f"TRex · {SERVER}",
                 "events": self.events, "owned": self.owned, "profile": self.profile.model_dump() if self.profile else None,
                 "version": self.version, "limits": rate_limits(),
+                "network_policy": policy_snapshot(),
                 "sample_time": time.time(), "last_result": self.last_result,
                 "memberships": [{k: v for k, v in m.items() if k != "next"} for m in self.memberships.values()],
                 "arp_schedules": [{k: v for k, v in a.items() if k != "next"} for a in self.arp_schedules.values()],
@@ -1669,6 +1663,11 @@ def operation(fn):
 @app.get("/api/state")
 def state():
     return operation(lambda: None)
+
+
+@app.post("/api/network-policy")
+def network_policy(body: NetworkPolicyUpdate):
+    return operation(lambda: bench.update_network_policy(body))
 
 
 @app.post("/api/connect")

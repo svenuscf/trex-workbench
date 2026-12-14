@@ -6,6 +6,7 @@ import type {
   L4Protocol,
   Limits,
   Mode,
+  NetworkPolicy,
   Port,
   RateUnit,
   Stream,
@@ -35,9 +36,13 @@ interface StreamEditorProps {
   ports: Port[];
   selectedPorts: number[];
   limits: Limits;
+  networkPolicy?: NetworkPolicy;
   frozen: boolean;
+  writeable?: boolean;
   issues: ValidationIssue[];
   onUpdate: (patch: Partial<Stream>) => void;
+  onAllowSessionCidr?: (cidr: string) => void;
+  onOpenPolicy?: () => void;
   onClose: () => void;
 }
 
@@ -59,9 +64,13 @@ export default function StreamEditor({
   ports,
   selectedPorts,
   limits,
+  networkPolicy,
   frozen,
+  writeable = true,
   issues,
   onUpdate,
+  onAllowSessionCidr,
+  onOpenPolicy,
   onClose,
 }: StreamEditorProps) {
   const [tab, setTab] = useState<InspectorTab>('headers');
@@ -311,7 +320,23 @@ export default function StreamEditor({
             </strong>
             <ul>
               {issues.map((issue) => (
-                <li key={issue.id}>{issue.message}</li>
+                <li key={issue.id} className="issue-row-inline">
+                  <span>{issue.message}</span>
+                  {issue.suggestedCidr && writeable && !frozen && onAllowSessionCidr && (
+                    <button
+                      type="button"
+                      className="button tiny"
+                      onClick={() => onAllowSessionCidr(issue.suggestedCidr!)}
+                    >
+                      Allow {issue.suggestedCidr}
+                    </button>
+                  )}
+                  {issue.suggestedCidr && onOpenPolicy && (
+                    <button type="button" className="link-inline" onClick={onOpenPolicy}>
+                      Network policy
+                    </button>
+                  )}
+                </li>
               ))}
             </ul>
           </div>
@@ -480,9 +505,11 @@ export default function StreamEditor({
                   <small className="field-error">{fieldError('src_ip')}</small>
                 ) : (
                   <small>
-                    {stream.ip_version === 4
-                      ? '10/8, 172.16/12, or 20.0.0/24 (192.168/16 blocked)'
-                      : 'ULA fd00::/8 or lab 2001:db8::/32'}
+                    {networkPolicy?.allow_public
+                      ? 'Public IP session override active (RFC reserved still blocked)'
+                      : stream.ip_version === 4
+                        ? 'RFC 1918, 100.64/10 (RFC 6598), 198.18/15, RFC 5737 · custom CIDRs in System & access'
+                        : 'RFC 4193 fc00::/7, 2001:db8::/32, 2001:2::/48, 3fff::/20'}
                   </small>
                 )}
               </label>
@@ -499,13 +526,17 @@ export default function StreamEditor({
                   <small className="field-error">{fieldError('dst_ip')}</small>
                 ) : (
                   <small>
-                    {stream.ip_version === 4
+                    {networkPolicy?.allow_public
                       ? stream.protocol === 'UDP'
-                        ? 'Lab subnet or 239/8 multicast'
-                        : '10/8, 172.16/12, or 20.0.0/24'
-                      : stream.protocol === 'UDP'
-                        ? 'fd00::/8, 2001:db8::/32, or ff05::/16'
-                        : 'fd00::/8 or 2001:db8::/32'}
+                        ? 'Any routable public IP or scoped multicast'
+                        : 'Any routable public IP (RFC reserved still blocked)'
+                      : stream.ip_version === 4
+                        ? stream.protocol === 'UDP'
+                          ? 'RFC lab/CGNAT subnet, custom CIDR, or 239/8 multicast'
+                          : 'RFC 1918, 100.64/10, 198.18/15, RFC 5737, or custom CIDR'
+                        : stream.protocol === 'UDP'
+                          ? 'fc00::/7, 2001:db8::/32, 2001:2::/48, 3fff::/20, or ff05::/16'
+                          : 'fc00::/7, 2001:db8::/32, 2001:2::/48, or 3fff::/20'}
                   </small>
                 )}
               </label>

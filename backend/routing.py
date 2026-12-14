@@ -7,20 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-LAB_NETS_V4 = [
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("20.0.0.0/24"),
-    ipaddress.ip_network("198.18.0.0/15"),
-    ipaddress.ip_network("192.0.2.0/24"),
-    ipaddress.ip_network("198.51.100.0/24"),
-    ipaddress.ip_network("203.0.113.0/24"),
-]
-LAB_NETS_V6 = [
-    ipaddress.ip_network("fd00::/8"),
-    ipaddress.ip_network("2001:db8::/32"),
-]
-MGMT_NET_V4 = ipaddress.ip_network("192.168.0.0/16")
+from .netpolicy import validate_ip, validate_prefix_range
 
 PEER_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,31}$")
 IFACE_NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,32}$")
@@ -32,21 +19,7 @@ MAX_PREVIEW_CHARS = 24_000
 
 
 def _validate_lab_ip(raw: str, ip_version: int, label: str) -> str:
-    try:
-        addr = ipaddress.ip_address(raw.strip())
-    except ValueError as exc:
-        raise ValueError(f"{label} must be a valid IPv{ip_version} address") from exc
-    if addr.version != ip_version:
-        raise ValueError(f"{label} must be an IPv{ip_version} address")
-    if ip_version == 4:
-        if addr in MGMT_NET_V4:
-            raise ValueError(f"{label} cannot use 192.168/16 management networks")
-        if not any(addr in n for n in LAB_NETS_V4):
-            raise ValueError(f"{label} must be in 10/8, 172.16/12, or 20.0.0/24")
-    else:
-        if not any(addr in n for n in LAB_NETS_V6):
-            raise ValueError(f"{label} must be in fd00::/8 or 2001:db8::/32")
-    return str(addr)
+    return validate_ip(raw, ip_version, label)
 
 
 class BgpPeer(BaseModel):
@@ -118,31 +91,8 @@ class BgpRoutePool(BaseModel):
     def validate_pool(self):
         if self.peer_name != "all" and not PEER_NAME_RE.match(self.peer_name):
             raise ValueError("Route pool peer_name must be 'all' or a valid peer name")
-        try:
-            net = ipaddress.ip_network(self.start_prefix.strip(), strict=False)
-        except ValueError as exc:
-            raise ValueError(f"Route pool {self.name}: invalid CIDR {self.start_prefix!r}") from exc
-        if net.version != self.ip_version:
-            raise ValueError(f"Route pool {self.name}: start_prefix must be IPv{self.ip_version}")
+        net = validate_prefix_range(self.start_prefix, self.count, self.ip_version, f"Route pool {self.name}")
         self.start_prefix = str(net)
-
-        # Verify the entire expanded prefix range stays within allowed lab supernets.
-        if self.ip_version == 4:
-            if net.subnet_of(MGMT_NET_V4) or MGMT_NET_V4.subnet_of(net):
-                raise ValueError(f"Route pool {self.name}: 192.168/16 management prefixes are blocked")
-            parent = next((n for n in LAB_NETS_V4 if net.subnet_of(n)), None)
-            if parent is None:
-                raise ValueError(f"Route pool {self.name}: start prefix must be within 10/8, 172.16/12, or 20.0.0/24")
-            last_addr = int(net.network_address) + (self.count * net.num_addresses) - 1
-            if last_addr > int(parent.broadcast_address):
-                raise ValueError(f"Route pool {self.name}: {self.count} prefixes from {net} exceed {parent}")
-        else:
-            parent = next((n for n in LAB_NETS_V6 if net.subnet_of(n)), None)
-            if parent is None:
-                raise ValueError(f"Route pool {self.name}: IPv6 start prefix must be within fd00::/8 or 2001:db8::/32")
-            last_addr = int(net.network_address) + (self.count * net.num_addresses) - 1
-            if last_addr > int(parent.broadcast_address):
-                raise ValueError(f"Route pool {self.name}: {self.count} prefixes from {net} exceed {parent}")
 
         self.next_hop = _validate_lab_ip(self.next_hop, self.ip_version, f"Route pool {self.name} next-hop")
 

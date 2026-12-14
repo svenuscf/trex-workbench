@@ -11,7 +11,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import type { Limits, Mode, Port, Stream, ValidationIssue } from '../types';
+import type { Limits, Mode, NetworkPolicy, Port, Stream, ValidationIssue } from '../types';
 import {
   estimateAstfL7Mbps,
   estimateStreamL1Mbps,
@@ -32,6 +32,7 @@ interface TrafficTableProps {
   ports: Port[];
   selectedPorts: number[];
   limits: Limits;
+  networkPolicy?: NetworkPolicy;
   dirty: boolean;
   writeable: boolean;
   owned: boolean;
@@ -47,6 +48,8 @@ interface TrafficTableProps {
   onDuplicate: (id?: number) => void;
   onRemove: (id: number) => void;
   onUpdateStream: (id: number, patch: Partial<Stream>) => void;
+  onAllowSessionCidr?: (cidr: string) => void;
+  onOpenPolicy?: () => void;
   onCompile: () => void;
   onLoadProfile: (file?: File) => void;
   onExportProfile: () => void;
@@ -60,6 +63,7 @@ export default function TrafficTable({
   ports,
   selectedPorts,
   limits,
+  networkPolicy,
   dirty,
   writeable,
   owned,
@@ -75,6 +79,8 @@ export default function TrafficTable({
   onDuplicate,
   onRemove,
   onUpdateStream,
+  onAllowSessionCidr,
+  onOpenPolicy,
   onCompile,
   onLoadProfile,
   onExportProfile,
@@ -601,9 +607,13 @@ export default function TrafficTable({
           ports={ports}
           selectedPorts={selectedPorts}
           limits={limits}
+          networkPolicy={networkPolicy}
           frozen={frozen}
+          writeable={writeable}
           issues={issues.filter((i) => i.streamId === activeStream.id)}
           onUpdate={(patch) => onUpdateStream(activeStream.id, patch)}
+          onAllowSessionCidr={onAllowSessionCidr}
+          onOpenPolicy={onOpenPolicy}
           onClose={onCloseEditor}
         />
       )}

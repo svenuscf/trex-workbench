@@ -4,6 +4,10 @@ async function resetDemoSession(page: Page, mode: 'STL' | 'ASTF' = 'STL') {
   const headers = { 'Content-Type': 'application/json', 'X-TRex-Workbench': '1' };
   await page.request.post('/api/stop', { headers, data: {} }).catch(() => {});
   await page.request.post('/api/arp/stop', { headers, data: {} }).catch(() => {});
+  await page.request.post('/api/network-policy', {
+    headers,
+    data: { session_allow_cidrs: [], allow_public: false },
+  }).catch(() => {});
   await page.request.post('/api/release', { headers, data: {} }).catch(() => {});
   await page.request.post('/api/connect', {
     headers,
@@ -104,32 +108,56 @@ test.describe('TRex Workbench UI (synthetic demo)', () => {
     });
   });
 
-  test('client-side validation blocks unsafe management IPs, duplicate PG IDs, and invalid IPv6', async ({
+  test('RFC network policy: allows 100.64/10 & 192.168/16, blocks RFC reserved, supports 1-click custom/public override', async ({
     page,
   }) => {
     await page.getByRole('button', { name: /Acquire \(2\)/i }).click();
     const inspector = page.locator('.docked-inspector');
 
-    // Entering 192.168/16 shows inline validation error and disables Compile
-    await inspector.getByLabel('Source IPv4').fill('192.168.12.50');
-    await expect(inspector.getByText(/192\.168\/16 management networks/i).first()).toBeVisible();
+    // RFC 6598 (100.68.0.10) and RFC 1918 (192.168.10.2) are accepted by default
+    await inspector.getByLabel('Source IPv4').fill('100.68.0.10');
+    await inspector.getByLabel('Destination IPv4').fill('192.168.10.2');
     await expect(
       page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }),
-    ).toBeDisabled();
+    ).toBeEnabled();
 
-    // Fix IP, then provoke duplicate PG ID
-    await inspector.getByLabel('Source IPv4').fill('10.0.0.2');
+    // Immutable RFC reserved loopback (127.0.0.1) is hard-blocked with no override button
+    await inspector.getByLabel('Source IPv4').fill('127.0.0.1');
+    await expect(inspector.getByText(/RFC reserved range 127\.0\.0\.0\/8/i).first()).toBeVisible();
+    await expect(inspector.getByRole('button', { name: /Allow 127\.0\.0\.1/i })).toHaveCount(0);
+
+    // Public IP is blocked by default, with 1-click session allow button
+    await inspector.getByLabel('Source IPv4').fill('100.68.0.10');
+    await inspector.getByLabel('Destination IPv4').fill('93.184.216.34');
+    await expect(inspector.getByText(/outside allowed RFC lab networks/i).first()).toBeVisible();
+    await inspector.getByRole('button', { name: /Allow 93\.184\.216\.34\/32/i }).click();
+    await expect(page.locator('.sidebar').getByText('+1', { exact: true })).toBeVisible();
+    await expect(
+      page.locator('.traffic-panel').getByRole('button', { name: /Compile 2 streams/i }),
+    ).toBeEnabled();
+
+    // Open System & access -> verify custom chip & confirmed public override toggle
+    await page.locator('.sidebar').getByRole('button', { name: /System & access/i }).click();
+    await expect(page.getByText('100.64.0.0/10')).toBeVisible();
+    await expect(page.getByText('93.184.216.34/32')).toBeVisible();
+    await page.getByRole('button', { name: /Allow any public IP/i }).click();
+    await page.getByRole('button', { name: /Confirm allow public IPs/i }).click();
+    await expect(page.getByText('Public IP override active')).toBeVisible();
+    await page.getByRole('button', { name: /Reset session overrides/i }).click();
+    await expect(page.getByText('RFC lab defaults')).toBeVisible();
+
+    // Return to workspace: fix IP, check duplicate PG ID & IPv6 RFC policy, compile 100% line rate
+    await page.locator('.sidebar').getByRole('button', { name: /Traffic workspace/i }).click();
+    await inspector.getByLabel('Destination IPv4').fill('20.0.0.2');
     await inspector.getByLabel('PG ID').fill('1002');
     await expect(inspector.getByText(/Duplicate PG ID 1002/i).first()).toBeVisible();
 
-    // Restore PG ID, switch to IPv6, verify lab-prefix check
     await inspector.getByLabel('PG ID').fill('1001');
     await inspector.getByRole('button', { name: 'IPv6', exact: true }).click();
     await inspector.getByLabel('Source IPv6').fill('2606:4700::1');
-    await expect(inspector.getByText(/Source IPv6 must be in fd00::\/8/i).first()).toBeVisible();
+    await expect(inspector.getByText(/outside allowed RFC IPv6 lab networks/i).first()).toBeVisible();
 
-    await inspector.getByLabel('Source IPv6').fill('fd00:10::2');
-    // Verify 100% line rate compiles cleanly on 10G port
+    await inspector.getByLabel('Source IPv6').fill('2001:2::10');
     await inspector.getByRole('tab', { name: /Framing, Rate & Burst/i }).click();
     await inspector.getByLabel('Rate unit').selectOption('percent');
     await inspector.getByRole('button', { name: '100%', exact: true }).click();

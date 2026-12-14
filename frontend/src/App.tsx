@@ -194,9 +194,38 @@ export default function App() {
         duration: draft.duration,
         continuous: draft.continuous,
         limits,
+        policy: state.network_policy,
       }),
-    [mode, draft.streams, selected, state.ports, draft.duration, draft.continuous, limits],
+    [
+      mode,
+      draft.streams,
+      selected,
+      state.ports,
+      draft.duration,
+      draft.continuous,
+      limits,
+      state.network_policy,
+    ],
   );
+
+  async function handleUpdateNetworkPolicy(body: {
+    session_allow_cidrs: string[];
+    allow_public: boolean;
+    confirmation?: string | null;
+  }) {
+    return act('network-policy', body, 'network-policy');
+  }
+
+  async function handleAllowSessionCidr(cidr: string) {
+    const cur = state.network_policy;
+    const existing = [...(cur?.session_allow_v4 ?? []), ...(cur?.session_allow_v6 ?? [])];
+    const next = Array.from(new Set([...existing, cidr]));
+    await handleUpdateNetworkPolicy({
+      session_allow_cidrs: next,
+      allow_public: Boolean(cur?.allow_public),
+      confirmation: cur?.allow_public ? 'ALLOW_PUBLIC' : null,
+    });
+  }
 
   const ready =
     writeable && owned && !dirty && Boolean(state.profile) && validationIssues.length === 0;
@@ -795,6 +824,7 @@ export default function App() {
                   groups={draft.endpoint_groups}
                   ports={state.ports}
                   selectedPorts={selected}
+                  networkPolicy={state.network_policy}
                   owned={owned}
                   writeable={writeable}
                   frozen={frozen}
@@ -833,6 +863,7 @@ export default function App() {
                 ports={state.ports}
                 selectedPorts={selected}
                 limits={limits}
+                networkPolicy={state.network_policy}
                 dirty={dirty}
                 writeable={writeable}
                 owned={owned}
@@ -848,6 +879,8 @@ export default function App() {
                 onDuplicate={handleDuplicateStream}
                 onRemove={handleRemoveStream}
                 onUpdateStream={handleUpdateStream}
+                onAllowSessionCidr={(cidr) => void handleAllowSessionCidr(cidr)}
+                onOpenPolicy={() => setSection('system')}
                 onCompile={() => void handleCompile()}
                 onLoadProfile={handleLoadProfile}
                 onExportProfile={handleExportProfile}
@@ -931,7 +964,14 @@ export default function App() {
             />
           )}
 
-          {section === 'system' && <SystemInfo state={state} />}
+          {section === 'system' && (
+            <SystemInfo
+              state={state}
+              writeable={writeable}
+              busy={busy}
+              onUpdateNetworkPolicy={handleUpdateNetworkPolicy}
+            />
+          )}
 
           <footer className="app-footer">
             <span>
@@ -953,6 +993,7 @@ export default function App() {
           enabledCount={enabledCount}
           continuous={draft.continuous}
           duration={draft.duration}
+          networkPolicy={state.network_policy}
           onCancel={() => setConfirmOpen(false)}
           onConfirm={() => void handleStart()}
         />

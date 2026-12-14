@@ -5,15 +5,21 @@ import pytest
 from fastapi.testclient import TestClient
 
 api = importlib.import_module('backend.app')
+netpolicy = importlib.import_module('backend.netpolicy')
 
 
 @pytest.fixture
 def client(monkeypatch, tmp_path):
+    netpolicy.reset_session_policy()
+    monkeypatch.delenv('TREX_GUI_ALLOW_CIDRS', raising=False)
+    monkeypatch.delenv('TREX_GUI_DENY_CIDRS', raising=False)
+    monkeypatch.delenv('TREX_GUI_STRICT_ALLOW_CIDRS', raising=False)
     monkeypatch.setattr(api, 'bench', api.Bench())
     monkeypatch.setattr(api, 'REPORTS', tmp_path)
     monkeypatch.setattr(api, 'LIVE_ENABLED', False)
     with TestClient(api.app, headers={'X-TRex-Workbench': '1'}) as c:
         yield c
+    netpolicy.reset_session_policy()
 
 
 def connect(c, mode='STL'):
@@ -55,7 +61,7 @@ def test_bounded_demo_run_and_report(client, mode):
 
 
 @pytest.mark.parametrize('profile', [
-    {'src_ip': '192.168.99.10'}, {'dst_ip': '8.8.8.8'},
+    {'src_ip': '127.0.0.1'}, {'src_ip': '169.254.1.10'}, {'dst_ip': '8.8.8.8'},
     {'rate': 15_000_000}, {'rate': 101, 'unit': 'percent'}, {'rate': 10001, 'unit': 'mbps'},
     {'duration': 301}, {'protocol': 'TCP', 'latency': True},
     {'ports': [0, 0]}, {'src_ip': '10.255.255.255', 'flows': 2},
@@ -892,7 +898,8 @@ def test_qos_qinq_vxlan_ttl_mac_validation_and_compile(client):
         {'src_mac': 'not-a-mac'},
         {'outer_vlan': 100, 'vlan': None},  # QinQ requires inner VLAN
         {'vxlan_enabled': True},  # missing VTEP IPs
-        {'vxlan_enabled': True, 'vxlan_src_ip': '192.168.1.2', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 192},
+        {'vxlan_enabled': True, 'vxlan_src_ip': '8.8.8.8', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 192},
+        {'vxlan_enabled': True, 'vxlan_src_ip': '127.0.0.1', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 192},
         {'vxlan_enabled': True, 'vxlan_src_ip': '10.0.0.2', 'vxlan_dst_ip': '20.0.0.2', 'frame_size': 64},  # < 96B min
         {'vxlan_enabled': True, 'vxlan_src_ip': '10.0.0.2', 'vxlan_dst_ip': '20.0.0.2', 'vxlan_vni': 0, 'frame_size': 192},
     ]:
@@ -979,10 +986,11 @@ def test_bgp_demo_preview_apply_and_clear(client):
     bgp = applied.json()['bgp']
     assert bgp['active'] is True and bgp['total_routes'] == 5
     assert bgp['peers'][0]['info'] == 'Established' and bgp['peers'][0]['routes_advertised'] == 5
-    # Reject injection attempts and 192.168/16 management networks
+    # Reject injection attempts, RFC reserved, and unapproved public IPs
     for bad_peer in [
         {'name': 'bad;name', 'local_ip': '10.0.0.3', 'neighbor_ip': '10.0.0.1'},
-        {'name': 'mgmt', 'local_ip': '192.168.1.3', 'neighbor_ip': '192.168.1.1'},
+        {'name': 'pub', 'local_ip': '8.8.8.8', 'neighbor_ip': '8.8.4.4'},
+        {'name': 'loop', 'local_ip': '127.0.0.1', 'neighbor_ip': '10.0.0.1'},
     ]:
         bad = {'peers': [{'id': 1, 'port': 0, **bad_peer}], 'route_pools': []}
         assert client.post('/api/bgp/preview', json=bad).status_code == 422
@@ -1022,6 +1030,76 @@ def test_multifield_stlvm_400g_cap_and_flow_stats_off(client, monkeypatch):
         {'ip_version': 4, 'protocol': 'TCP', 'flow_stats': 'latency'},
     ]:
         assert client.post('/api/profile', json=bad).status_code == 422
+
+
+def test_rfc_network_policy_defaults_and_session_public_override(client, monkeypatch):
+    connect(client)
+    client.post('/api/acquire', json={'ports': [0, 1]})
+
+    # 1. Built-in RFC defaults: RFC 6598 (100.64/10), RFC 1918 (192.168/16), RFC 5180 / 9637 / 4193 IPv6
+    for ok_stream in [
+        {'id': 1, 'port': 0, 'pg_id': 9101, 'src_ip': '100.68.0.10', 'dst_ip': '100.68.0.20'},
+        {'id': 1, 'port': 0, 'pg_id': 9102, 'src_ip': '192.168.10.2', 'dst_ip': '192.168.20.2'},
+        {'id': 1, 'port': 0, 'pg_id': 9103, 'ip_version': 6, 'src_ip': 'fc00::1', 'dst_ip': '2001:2::10'},
+        {'id': 1, 'port': 0, 'pg_id': 9104, 'ip_version': 6, 'src_ip': '3fff::1', 'dst_ip': '2001:db8::10'},
+    ]:
+        assert client.post('/api/profile', json={'streams': [ok_stream]}).status_code == 200
+
+    # BGP peers & route pools also permit RFC 6598 (100.68.0.0/24) and RFC 1918 (192.168/16)
+    bgp_ok = client.post('/api/bgp/preview', json={
+        'peers': [{'id': 1, 'name': 'lb_p0', 'port': 0, 'local_ip': '100.68.0.11', 'neighbor_ip': '100.68.0.1'}],
+        'route_pools': [{'id': 1, 'name': 'vips', 'start_prefix': '192.168.100.0/24', 'count': 4, 'next_hop': '100.68.0.11'}],
+    })
+    assert bgp_ok.status_code == 200
+
+    # 2. Public IP blocked by default, then permitted via custom session CIDR
+    assert client.post('/api/profile', json={'src_ip': '100.68.0.10', 'dst_ip': '93.184.216.34'}).status_code == 422
+    pol = client.post('/api/network-policy', json={
+        'session_allow_cidrs': ['93.184.216.0/24'],
+        'allow_public': False,
+    })
+    assert pol.status_code == 200
+    assert '93.184.216.0/24' in pol.json()['network_policy']['session_allow_v4']
+    assert client.post('/api/profile', json={'src_ip': '100.68.0.10', 'dst_ip': '93.184.216.34'}).status_code == 200
+
+    # Overly broad /4 custom CIDR is rejected; public override requires confirmation='ALLOW_PUBLIC'
+    assert client.post('/api/network-policy', json={'session_allow_cidrs': ['0.0.0.0/0'], 'allow_public': False}).status_code == 422
+    assert client.post('/api/network-policy', json={'session_allow_cidrs': [], 'allow_public': True}).status_code == 422
+    pub = client.post('/api/network-policy', json={
+        'session_allow_cidrs': [],
+        'allow_public': True,
+        'confirmation': 'ALLOW_PUBLIC',
+    })
+    assert pub.status_code == 200 and pub.json()['network_policy']['allow_public'] is True
+    assert client.post('/api/profile', json={'src_ip': '100.68.0.10', 'dst_ip': '1.1.1.1'}).status_code == 200
+
+    # Immutable RFC reserved ranges remain blocked EVEN when allow_public=True
+    for reserved in [
+        {'src_ip': '127.0.0.1', 'dst_ip': '10.0.0.2'},
+        {'src_ip': '169.254.1.2', 'dst_ip': '10.0.0.2'},
+        {'src_ip': '0.0.0.1', 'dst_ip': '10.0.0.2'},
+        {'src_ip': '240.0.0.1', 'dst_ip': '10.0.0.2'},
+        {'ip_version': 6, 'src_ip': 'fe80::1', 'dst_ip': 'fd00::2'},
+        {'ip_version': 6, 'src_ip': '::1', 'dst_ip': 'fd00::2'},
+    ]:
+        assert client.post('/api/profile', json=reserved).status_code == 422
+
+    # 3. Host TREX_GUI_DENY_CIDRS always wins over defaults, custom CIDRs, and allow_public
+    monkeypatch.setenv('TREX_GUI_DENY_CIDRS', '192.168.50.0/24')
+    assert client.post('/api/profile', json={'src_ip': '192.168.50.10', 'dst_ip': '10.0.0.2'}).status_code == 422
+    assert client.post('/api/network-policy', json={
+        'session_allow_cidrs': ['192.168.50.0/24'],
+        'allow_public': False,
+    }).status_code == 422
+
+    # 4. Host TREX_GUI_STRICT_ALLOW_CIDRS=1 replaces defaults with TREX_GUI_ALLOW_CIDRS and locks UI overrides
+    monkeypatch.delenv('TREX_GUI_DENY_CIDRS', raising=False)
+    monkeypatch.setenv('TREX_GUI_ALLOW_CIDRS', '100.68.0.0/24')
+    monkeypatch.setenv('TREX_GUI_STRICT_ALLOW_CIDRS', '1')
+    assert client.post('/api/profile', json={'src_ip': '100.68.0.10', 'dst_ip': '100.68.0.20'}).status_code == 200
+    assert client.post('/api/profile', json={'src_ip': '10.0.0.2', 'dst_ip': '20.0.0.2'}).status_code == 422
+    assert client.post('/api/network-policy', json={'session_allow_cidrs': ['10.0.0.0/8'], 'allow_public': False}).status_code == 422
+
 
 
 

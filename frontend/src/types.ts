@@ -291,6 +291,32 @@ export interface Limits {
   duration: number;
 }
 
+export interface NetworkPolicyEntry {
+  cidr: string;
+  rfc: string;
+}
+
+export interface NetworkPolicy {
+  strict: boolean;
+  session_override_allowed: boolean;
+  allow_public: boolean;
+  default_v4: NetworkPolicyEntry[];
+  default_v6: NetworkPolicyEntry[];
+  env_allow_v4: string[];
+  env_allow_v6: string[];
+  session_allow_v4: string[];
+  session_allow_v6: string[];
+  allow_v4: string[];
+  allow_v6: string[];
+  mcast_v4: string;
+  mcast_v6: string;
+  deny_v4: string[];
+  deny_v6: string[];
+  reserved_v4: NetworkPolicyEntry[];
+  reserved_v6: NetworkPolicyEntry[];
+  invalid_entries: string[];
+}
+
 export interface Snapshot {
   connected: boolean;
   driver: Driver;
@@ -316,6 +342,7 @@ export interface Snapshot {
   arp_schedules?: ArpScheduleItem[];
   bgp?: BgpState;
   limits?: Limits;
+  network_policy?: NetworkPolicy;
 }
 
 export interface ProfileDraft {
@@ -332,4 +359,5 @@ export interface ValidationIssue {
   field?: string;
   tab?: 'headers' | 'qos' | 'rate';
   message: string;
+  suggestedCidr?: string;
 }

@@ -15,6 +15,7 @@ import type {
   EndpointGroup,
   IpVersion,
   L4Protocol,
+  NetworkPolicy,
   Port,
   RateUnit,
   Stream,
@@ -30,6 +31,7 @@ interface EndpointGroupsProps {
   groups: EndpointGroup[];
   ports: Port[];
   selectedPorts: number[];
+  networkPolicy?: NetworkPolicy;
   owned: boolean;
   writeable: boolean;
   frozen: boolean;
@@ -128,6 +130,7 @@ export default function EndpointGroups({
   groups,
   ports,
   selectedPorts,
+  networkPolicy,
   owned,
   writeable,
   frozen,
@@ -163,8 +166,8 @@ export default function EndpointGroups({
   );
 
   const groupErrors = useMemo(
-    () => new Map(groups.map((g) => [g.id, validateEndpointGroup(g)])),
-    [groups],
+    () => new Map(groups.map((g) => [g.id, validateEndpointGroup(g, networkPolicy)])),
+    [groups, networkPolicy],
   );
 
   const effectiveSrc = groups.find((g) => g.id === srcGroupId) ?? groups[0];

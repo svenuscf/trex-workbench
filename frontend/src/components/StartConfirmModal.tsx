@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { Play, ShieldAlert, Sparkles } from 'lucide-react';
-import type { Driver, Mode } from '../types';
+import type { Driver, Mode, NetworkPolicy } from '../types';
 
 interface StartConfirmModalProps {
   mode: Mode;
@@ -9,6 +9,7 @@ interface StartConfirmModalProps {
   enabledCount: number;
   continuous: boolean;
   duration: number;
+  networkPolicy?: NetworkPolicy;
   onCancel: () => void;
   onConfirm: () => void;
 }
@@ -20,6 +21,7 @@ export default function StartConfirmModal({
   enabledCount,
   continuous,
   duration,
+  networkPolicy,
   onCancel,
   onConfirm,
 }: StartConfirmModalProps) {
@@ -90,6 +92,18 @@ export default function StartConfirmModal({
               {continuous ? 'Continuous · runs until Stop' : `${duration} second timed limit`}
             </strong>
           </div>
+          {(networkPolicy?.allow_public ||
+            (networkPolicy?.session_allow_v4.length ?? 0) > 0 ||
+            (networkPolicy?.session_allow_v6.length ?? 0) > 0) && (
+            <div>
+              <span>Address override</span>
+              <strong className="text-warn">
+                {networkPolicy?.allow_public
+                  ? 'Public IP override active'
+                  : `Custom CIDRs: ${[...(networkPolicy?.session_allow_v4 ?? []), ...(networkPolicy?.session_allow_v6 ?? [])].join(', ')}`}
+              </strong>
+            </div>
+          )}
         </div>
 
         <p className="modal-note">

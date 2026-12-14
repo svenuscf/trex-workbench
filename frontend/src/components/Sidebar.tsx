@@ -102,6 +102,17 @@ export default function Sidebar({
                     {state.events.length}
                   </span>
                 )}
+                {id === 'system' &&
+                  (state.network_policy?.allow_public ||
+                    (state.network_policy?.session_allow_v4.length ?? 0) +
+                      (state.network_policy?.session_allow_v6.length ?? 0) >
+                      0) && (
+                    <span className="nav-count nav-count-warn" aria-label="Custom address policy active">
+                      {state.network_policy?.allow_public
+                        ? 'PUB'
+                        : `+${(state.network_policy?.session_allow_v4.length ?? 0) + (state.network_policy?.session_allow_v6.length ?? 0)}`}
+                    </span>
+                  )}
               </button>
             );
           })}
